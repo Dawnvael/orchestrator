@@ -1,0 +1,42 @@
+# Rust build output and temporary integration-test projects
+/target/
+/orch-??????/
+
+# Local work history, terminal tickets and generated workspaces
+.orchestrator/*
+!.orchestrator/project.toml
+!.orchestrator/packs/
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.P*.G*.lock
+
+# Host configuration and generated links to local skills
+/.codex/config.toml
+/.codex/auth.json
+/.mcp.json
+/.claude/settings.local.json
+/.agents/skills/
+/.claude/skills/
+
+# Local credentials and private keys
+.env
+.env.*
+!.env.example
+!.env.template
+.cargo/credentials
+.cargo/credentials.toml
+.netrc
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# Local editor and OS metadata
+/.idea/
+.DS_Store

@@ -1,0 +1,125 @@
+use super::*;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fact {
+    New {
+        owner: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slug: Option<String>,
+        check: String,
+    },
+    Delegate {
+        parent: Id,
+        owner: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slug: Option<String>,
+        why: String,
+        check: String,
+    },
+    Claim(Session),
+    Resume(Session),
+    Launch {
+        terminal: Binding,
+        role_snapshot: Option<Resource>,
+    },
+    // Old clients replaced the active method on every use.
+    Use(Method),
+    Select(Method),
+    Stop {
+        path: String,
+        reason: String,
+    },
+    Plan {
+        text: String,
+    },
+    Feedback {
+        text: String,
+    },
+    Reply {
+        feedback: Id,
+        text: String,
+    },
+    Submit {
+        result: String,
+        evidence: String,
+    },
+    Accept {
+        request: Id,
+        reason: String,
+    },
+    Reject {
+        request: Id,
+        reason: String,
+    },
+}
+
+impl Fact {
+    pub fn validate_content(&self) -> Result<()> {
+        fn required(fields: &[&str]) -> Result<()> {
+            ensure!(fields.iter().all(|s| !s.trim().is_empty()), "内容不能为空");
+            Ok(())
+        }
+
+        match self {
+            Self::New {
+                owner,
+                title,
+                slug,
+                check,
+            }
+            | Self::Delegate {
+                owner,
+                title,
+                slug,
+                check,
+                ..
+            } => {
+                required(&[owner, title, check])?;
+                if let Some(slug) = slug {
+                    required(&[slug])?;
+                }
+                if let Self::Delegate { why, .. } = self {
+                    required(&[why])?;
+                }
+                Ok(())
+            }
+            Self::Claim(s) | Self::Resume(s) => required(&[&s.session]),
+            Self::Plan { text } | Self::Feedback { text } | Self::Reply { text, .. } => {
+                required(&[text])
+            }
+            Self::Submit { result, evidence } => required(&[result, evidence]),
+            Self::Accept { reason, .. } | Self::Reject { reason, .. } => required(&[reason]),
+            Self::Stop { path, reason } => required(&[path, reason]),
+            Self::Select(m) | Self::Use(m) => {
+                required(&[&m.path, &m.reason, &m.version, &m.content])?;
+                for field in [&m.revision, &m.source, &m.pack_version]
+                    .into_iter()
+                    .flatten()
+                {
+                    required(&[field])?;
+                }
+                Ok(())
+            }
+            Self::Launch { .. } => anyhow::bail!("启动需通过终端协调"),
+        }
+    }
+
+    pub fn creates_goal(&self) -> bool {
+        matches!(self, Self::New { .. } | Self::Delegate { .. })
+    }
+
+    pub fn participates(&self) -> bool {
+        matches!(self, Self::Claim(_) | Self::Resume(_))
+    }
+
+    pub fn recipient(&self, target: Id, current: &Goal) -> Option<Id> {
+        match self {
+            Self::Submit { .. } => Some(current.parent),
+            Self::Feedback { .. } | Self::Reject { .. } => Some(target),
+            _ => None,
+        }
+    }
+}

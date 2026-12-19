@@ -1,0 +1,5 @@
+[pack]
+name = "basic"
+version = "0.2.0"
+schema = 1
+description = "基础工程与调研方法"

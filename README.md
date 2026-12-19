@@ -1,0 +1,441 @@
+# Orchestrator
+
+面向个人、在单机上协调多个 Agent 的长期工作系统。用户可以从一个模糊的想法开始，也可以带着已有仓库直接提出修复要求。每次工作围绕一个可检查的结果展开，后续参与者能沿历史事实接手。
+
+**本地 CLI 和 MCP 服务** 用 SQLite 保存目标、委托、反馈与验收，借助 herdr-core 运行独立终端。用户可以从目标树进入工作现场，Owner 根据反馈继续推进。[系统设计 PRD](docs/orchestrator-prd.md) 定义完整产品。
+
+## 使用时需要了解什么
+
+用户把原始目标交给当前对话的 Agent，由它认领并负责交付。Owner 可以自己完成，也可以把可独立验收的结果委托给直属 Agent。子目标由直接上级复查，根目标由用户验收。Orchestrator 负责记录、启动和投递，目标由对应 Owner 解释和推进。
+
+| 用户要判断的事 | 从哪里看 |
+| --- | --- |
+| 这类工作通常怎么做 | `playbook list` 发现建议流程，`outline` 看步骤和引用。Owner 可组合、跳过或另选做法 |
+| 谁负责、能用什么 | `role show` 查看职责，`skill show` 查看技能说明。实际调用由宿主提供 |
+| 哪些规则在生效 | `context` 显示 Policy 行为指引和 Lint 强制限制，覆盖范围见[项目规则与目录保护](#项目规则与目录保护) |
+| 当前用的哪一版 | `playbook explain` 查看此刻的解析结果，MCP `get_goal_resources` 查看选用时的原文 |
+| 工作做到哪里 | `status` 查看当前项目，`show` 核对交付和证据，`live` 另查终端及宿主报告 |
+
+Agent 各自保有会话上下文。接手时以当前代码、配置和实际运行结果判断现状，用项目工作记录核对历史。宿主保存的对话可供参考，缺少信息时重新核实和推理，必要时由用户另立目标。用户可以将实践经验直接写入方法、规则或限制。[设计决定](docs/orchestrator-prd.md#1-已经作出的取舍)
+
+## 立即试用
+
+从项目根目录构建 Rust 单程序。演示使用内存数据库和模拟参与者。
+
+```sh
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+orch demo
+orch -h
+```
+
+生成的 `target/release/orch` 内嵌 SQLite。可单独运行，也可以导入[独立基础包](orchestrator-packs/README.md)。终端功能需要本机 `hc`，模型运行需要对应宿主。
+
+### 用户工作库与项目选择
+
+默认工作库为 `~/.orchestrator/orchestrator.sqlite3`。可用绝对路径 `ORCH_HOME` 更换整个用户目录。项目按规范化根路径登记，各自从 G1 开始，独立保存事件、消息、终端绑定、规则快照和工作区记录。Agent 的运行目录保存在对应项目内。
+
+```sh
+orch project add . --name app
+orch project list
+orch status
+orch status --all
+orch --project app tree
+```
+
+`--project` 放在子命令前，可填数字编号、项目名或根路径。重名时使用编号或路径。未指定时先采用继承的 `ORCH_PROJECT_ID`，再从当前目录向上查找最近的已登记项目。`init` 使用当前目录登记项目。首次 `new` 或项目级 `pack add` 在没有所属项目时也会登记当前目录。嵌套项目可以先执行 `project add .`。在项目外仍可浏览用户级资源。
+
+### 旧项目迁移
+
+先结束旧库上的写入和托管会话，在原项目根目录使用新构建的 `orch`。如果当前会话设置了指向旧库的 `ORCH_DB`，请在没有该变量的会话中执行以下命令。
+
+```sh
+orch project import
+orch project list
+orch status
+```
+
+默认从 `.orchestrator/work.sqlite3` 导入，也可传入旧库文件路径。导入会重放工作事件，保留原编号、登记、快照、工作区记录和源库，并更新已登记宿主中与原生成配置匹配的 MCP 入口。遇到已有目标、重复导入、待确认启动、项目根目录不符或同名配置冲突时回滚。迁移完成后重启宿主会话。自动改写要求原入口使用当前可执行文件和旧库绝对路径，Codex 还会匹配原生成的配置块。自定义同名配置冲突时，核对项目配置后再重试。显式 `--db` 或 `ORCH_DB` 指向单项目库时沿用独立模式，后续写入各自保存。
+
+### 项目初始化与原生 Skill
+
+用户级 basic 只需登记一次。下例在本仓库根目录执行。其他项目已共享该包，可从 `init` 开始。
+
+```sh
+orch --as user pack add --user ./orchestrator-packs/basic
+orch init --host codex,claude
+orch pack list
+orch role list
+orch playbook outline basic/bug-fix
+orch playbook node basic/bug-fix 复现
+```
+
+`init` 登记项目，为指定宿主登记 stdio MCP 服务 `orch`，并同步已启用 Pack 的 Skill。可以只指定一个宿主，重复执行可增加宿主。配置记录当前可执行文件和工作库的绝对路径及项目编号，适合本机使用。已有同名配置不同或 Skill 路径已被占用时会报告冲突。
+
+| 宿主 | 项目配置 | 原生 Skill 目录 |
+| --- | --- | --- |
+| Codex | `.codex/config.toml` | `.agents/skills/` |
+| Claude Code | `.mcp.json` | `.claude/skills/` |
+
+项目根目录的宿主配置包含本机路径及项目编号。迁移到另一台机器时，在目标机器登记项目并核对配置。新开会话时按宿主提示确认项目信任和服务启用。Skill 目录通过软链接关联整个 `skills/<名称>/`，脚本和参考资料随目录一起提供。宿主负责发现及执行。基础包还提供可按项目启用的 Policy 和 Lint 示例。
+
+- `orch pack add ./my-pack` 登记目录、校验文档并启用。独立 CLI 可直接执行，已指定身份时由 user 管理。托管 Agent 无权修改登记。
+- Role、Playbook 编辑后下次查询直接读取文件，MCP 按需在内存缓存解析结果。已认领角色和已选方法的原文保存在工作记录中，恢复时可用 `get_goal_resources` 读取。
+- `orch pack diff my-pack` 对比上次登记或刷新时的指纹。新增或删除 Skill 后执行 `orch --as user pack refresh my-pack` 校验资源并同步链接。修改原生 Skill 的内容后按宿主需要重新加载。
+- `orch --as user pack disable my-pack` 停用当前项目的来源并重新计算链接，`enable` 恢复，`remove` 解除登记。用户级包管理在命令中加 `--user`。用户自行替换的链接和 Pack 源文件保留。
+- 旧库继续支持已有工作快照和历史版本的 CLI `--revision` 查询。新登记的包只存目录、清单与内容指纹。请保留源目录。
+
+### Pack 逐资源覆盖
+
+自动发现 `~/.orchestrator/packs/<目录>/pack.toml` 与 `<项目>/.orchestrator/packs/<目录>/pack.toml`。包名来自清单。也可通过 `pack add --user <路径>` 或 `pack add --project <路径>` 登记外部目录。`pack list` 展示两层来源，`--user` 与 `--project` 放在 Pack 子命令后时筛选管理范围。登记到同一层的同名包只能有一个来源。
+
+按 **包名、资源类型、资源名** 选择完整定义，项目优先。例如项目 basic 只提供 `playbooks/bug-fix.md`，就只替换这一项，`roles/engineer.md`、其他方法、Policy、Lint 和 Skill 继续从用户 basic 读取。删除项目覆盖文件后下次读取自动回退。`user:` 和 `project:` 指定精确来源，找不到该项时返回错误。项目同名文件内容为空或读取失败时会报错，便于发现损坏的覆盖。已选用的角色和方法保留当时的来源、版本、哈希和全文。
+
+```sh
+orch playbook explain basic/bug-fix
+orch playbook show user:basic/bug-fix
+orch --as user playbook customize basic/bug-fix
+# 编辑项目版本，再检查差异
+orch playbook show project:basic/bug-fix
+orch playbook diff basic/bug-fix
+orch --as user playbook promote basic/bug-fix --expected "替换为 diff 中的用户版哈希"
+```
+
+`customize` 只复制所选方法。`promote` 写入用户包，已有定义时须提供 `diff` 输出的用户版哈希，新增方法可省略 `--expected`。提升前检查同包资源引用在用户层可用。提升后保留项目文件，当前项目仍优先读它。要让项目继续跟随用户版本，核对差异后移走该覆盖文件。`customize`、`diff` 和 `promote` 这组单项操作目前只提供给 Playbook。登记外部目录时，编辑目标就是该目录中的文件。
+
+原生 Skill 以整个技能目录为单位覆盖。用户层变动、手工增删目录或修改筛选配置后，在需要更新的已初始化项目中执行 `orch --as user pack sync`。若不同包争用同一个宿主技能名，同步会报告冲突。自动发现目录解除登记后仍可被扫描，停用请使用 `disable`。
+
+### 参与工作区与宿主适配
+
+在项目根目录运行 `orch host list` 查看内置适配器、可执行文件和支持的配置。用 `orch host inspect codex` 或 `orch host inspect claude` 查询本机版本。Console 是内置练习终端。
+
+每次托管启动都会分配独立的运行目录。一次认领对应同一个参与工作区。默认从项目根目录启动，沿用现有项目配置和开发命令。共享库以所选项目根目录为准。独立库依次采用宿主登记目录、Lint 根目录、工作库所在目录（位于 `.orchestrator` 时取上一级）。
+
+以下示例假设已导入 basic，项目从 G1 开始。
+
+```sh
+orch --as user new A '调查同步协议的兼容性' '给出可核实的版本依据' --slug 同步调查
+orch --as user launch 1 console --role basic/researcher
+orch workspace list
+orch workspace show 1
+orch workspace path 1
+orch workspace open 1
+```
+
+`new` 和 `delegate` 都支持可选的 `--slug`。未指定时从标题提取，保留中英文和数字，分隔符统一成短横线，按 UTF-8 字节边界截断。工作区在首次托管启动时创建。每次重启或切换宿主新增一个运行目录，沿用原角色快照和 scratch。
+
+```text
+.orchestrator/
+├── project.toml
+├── packs/
+└── workspaces/
+    └── g001-researcher-同步调查-e01/
+        ├── workspace.toml
+        ├── scratch/
+        └── runs/
+            ├── r01-console/
+            ├── r02-codex/
+            └── r03-claude/
+```
+
+平铺目录名包含目标编号、角色简称、工作短名称和参与序号。参与从认领事件关联，工作区及运行序号由 SQLite 在启动预留事务中分配。绑定已有终端时记录外部路径。可以用 `workspace show` 读取各次启动的配置、路径、终端和运行状态。Core 无法核实时会显示 `unknown`。
+
+#### 选择模型和工作目录
+
+用户默认值在 `~/.orchestrator/config.toml`，项目覆盖在 `.orchestrator/project.toml`。`defaults` 逐字段选择，项目同名 profile 整项替换用户定义。启动时可显式指定宿主和 `--profile`，省略宿主时优先采用所选 profile 的 host，再使用 defaults.host。以下配置支持 `orch --as user launch 1`。
+
+以下配置名由项目定义，`model` 可填写本机宿主支持的模型，省略时使用宿主默认值。
+
+```toml
+[defaults]
+profile = "research"
+
+[profiles.research]
+host = "codex"
+mode = "workspace"
+access = "read-only"
+reasoning_effort = "high"
+# model = "填写可用模型"
+
+[profiles.review]
+host = "claude"
+mode = "workspace"
+reasoning_effort = "medium"
+```
+
+原终端退出后，执行 `orch --as user launch 1 codex --profile research`。下次可用 `orch --as user launch 1 claude --profile review`。显式 `--profile` 优先。显式指定宿主时会跳过不匹配的默认 profile，显式启动 `console` 时也会跳过默认 profile。未知配置、宿主不匹配或无法表达的权限会在启动前报错。模型与推理强度组合最终由对应宿主验证。
+
+| 模式 | Codex | Claude Code |
+| --- | --- | --- |
+| `project`（默认） | 项目目录启动，通过首条消息传入角色和规则 | 已初始化时通过附加指令文件加载，其他情况使用首条消息 |
+| `workspace` | 从运行目录读取 `AGENTS.md`、`.codex/config.toml`、`.agents/skills/` | 从运行目录读取 `CLAUDE.md`、`.claude/settings.json`、`.mcp.json`、`.claude/skills/` |
+
+两个模型宿主均生成专属指令、MCP 配置及已由该宿主管理的 Skill 链接。修改 Skill 源目录会影响链接内容。Playbook 继续通过 MCP 按需发现。宿主实际加载受本机版本、项目发现和信任设置影响。
+
+Codex 的 `access` 支持 `read-only` 和 `workspace-write`。专属目录模式下只有显式指定 `workspace-write` 才会将项目作为额外可写目录。Claude 的专属目录模式通过 `--add-dir` 提供项目访问，权限由 Claude 自己的配置管理。项目和运行目录共享本机文件系统，目录分离用于组织配置。强制写入限制见下节。
+
+托管模型进程可通过 `ORCH_DB`、`ORCH_PROJECT_ID` 确认工作库及项目编号，通过 `ORCH_PROJECT`、`ORCH_WORKSPACE`、`ORCH_RUN`、`ORCH_SCRATCH` 定位路径。启动凭据只在受托进程启动时注入，工作区配置中只引用环境变量名。
+
+#### 清理
+
+使用 `orch workspace gc --dry-run` 预览，或用 `orch --as user workspace gc --target 1` 清理指定目标。实际清理要求目标已验收、没有启动预留、可核实各次托管终端已经退出或移除。检查发现额外文件、修改过的配置、非空 scratch 或异常链接时会保留目录并说明原因。清理只移除核对过的托管文件、链接和空目录。外部绑定目录、原始 Skill、工作事件和运行元数据由各自的所有者保留。
+
+### 项目规则与目录保护
+
+以下片段适合放入项目的 `.orchestrator/project.toml`，示例 Lint 要求该项目存在 `tests/fixtures`。放入用户配置的 Lint 会应用到每个项目，需确保各项目都具备相应目录。`packs.disabled` 隐藏指定用户包，项目同名定义仍可用。`policies.enabled` 按当前有效资源解析，项目可用 `policies.disabled` 排除用户默认项。两层 `lints.enabled` 叠加，用户层限制固定从用户包解析，适用于每个项目的根目录。配置文件启用项在读取上下文时解析，CLI 明确固定的同引用 Policy 快照优先。`policy disable`、`lint disable` 只移除 CLI 固定的快照。若同一规则还由 TOML 启用，需在相应配置中调整，再用 `orch context` 核对。
+
+```toml
+[packs]
+disabled = ["optional"]
+
+[policies]
+enabled = ["basic/verification"]
+
+[lints]
+enabled = ["basic/fixtures"]
+```
+
+导入 basic 后，用 `list` 查看候选，`show` 查看磁盘上的当前定义。只有以 user 身份执行 `enable` 才会在本项目固定规则快照。编辑源文件后再次执行 `enable` 更新快照。可以用 `active` 核对已启用的原文，用 `orch context` 或 MCP `get_context` 查两类配置及版本。停止使用时执行 `orch --as user policy disable basic/verification` 或相应的 `lint disable`，停用、移除包前须先停用关联的项目规则。
+
+```sh
+orch policy list
+orch policy show basic/verification
+orch --as user policy enable basic/verification
+orch policy active
+orch context
+```
+
+**Policy** 由 Agent 阅读。托管模型启动时收到正文，手动会话可在认领和恢复回执中查看。项目配置更新后，新启动的进程加载新快照。运行中的会话可查询最新配置。
+
+**Lint** 首版支持 macOS 目录写保护。下面的示例要求当前项目根目录存在真实目录 `tests/fixtures`，用读取目录验证受限命令的正常路径。
+
+```sh
+orch lint show basic/fixtures
+orch --as user lint enable basic/fixtures
+orch lint active
+orch lint run -- /bin/ls tests/fixtures
+```
+
+- 启用时固定项目根目录，受保护路径必须是其中已存在的真实目录。路径越界、目录丢失、受保护路径含软链接或平台缺少 `/usr/bin/sandbox-exec` 时拒绝启用或启动。更新失败保留此前的快照。
+- `lint run` 和新启动的 `launch codex`、`launch claude` 使用系统路径限制，作用于本次启动的进程及继承限制的子进程。拒绝写入时由系统返回权限错误，启动提示或 `lint active` 列出规则 ID 和受保护路径。运行中的限制随进程结束而失效。
+- 既有窗口的 `bind`、手动会话、console 和独立外部服务不自动获得这层保护。工作库记录的是当前项目选择，实际覆盖取决于启动入口。此能力只限制指定目录的文件写入，适用于可信本机协作。
+
+### 通过 MCP 按需读取 Pack
+
+宿主只需连接一个服务。手动运行可用 `orch --project /absolute/project --as A mcp`。资源工具返回 Markdown。可直接读取已知 ID，也可比较后再选择。
+
+```text
+list_resources({"kind":"playbook"})
+inspect_resources({"kind":"playbook","ids":["basic/bug-fix","basic/investigation"]})
+read_resource({"kind":"playbook","id":"basic/bug-fix","section":"复现"})
+```
+
+`kind` 支持 `role`、`playbook` 和 `policy`。渐进式披露由 Agent 调用工具触发。启动指引提示按需发现方法，`list_resources` 返回逐项覆盖后的 ID、来源和摘要，缺少摘要时使用标题。`inspect_resources` 提供章节目录，`read_resource` 按需载入内容。概览保留传入顺序，正文可按章节标题或从 1 开始的编号字符串截取。省略 `section` 时提供全文。Skill 由宿主原生入口使用。
+
+### 使用 MCP 推进工作
+
+普通会话通过环境变量 `ORCH_ACTOR` 传入身份。未指定身份时可查询，写入按当前身份、目标状态和终端凭据校验。示例按新项目编号演示。
+
+```sh
+orch --as user new A '调查登录超时' '给出复现条件和证据'
+ORCH_ACTOR=A ORCH_TARGET=1 codex
+```
+
+A 可以通过 `claim_goal` 认领，传入会话说明 `session` 和可选 `role`。在 hc 终端内 MCP 会尝试自动绑定现场。托管会话启动后已经认领，自动继承身份、目标和绑定凭据。对自己的操作可省略 `target`，对子目标操作使用实际编号。根目标由用户创建和验收。
+
+| 工具 | 功能 |
+| --- | --- |
+| `get_tree`、`get_goal`、`get_history`、`get_goal_resources` | 按身份读取目标树、工作现场、历史、固定快照 |
+| `get_context` | 当前项目的 Policy、Lint 和适用路径 |
+| `list_resources`、`inspect_resources`、`read_resource` | 按需发现、比较和读取 Role、Playbook、Policy |
+| `get_runtime` | 批量读取指定目标和直属子目标的 Herdr 运行状态 |
+| `list_hosts`、`get_workspace` | 查询适配器能力、本人目标的工作区与历次运行 |
+| `create_goal`、`delegate` 的 `slug`，`launch_agent` 的 `profile` | 可选工作短名称和项目运行配置 |
+| `create_goal`、`claim_goal`、`resume` | 用户指定目标、承担者认领和恢复 |
+| `use_playbook`、`stop_playbook`、`update_plan` | 选用方法、记录计划 |
+| `delegate`、`launch_agent`、`send_message` | 委托、启动或恢复终端、上下级通信 |
+| `feedback`、`reply` | 用户反馈并提醒负责人，负责人答复。验收通过时关闭剩余待答复项，历史保留原文 |
+| `submit`、`accept`、`reject` | 送审和逐级复查，送审与退回自动提醒 |
+
+### 组合和停用工作方法
+
+```sh
+orch --as A use 1 basic/bug-fix '复现旧版本异常'
+orch --as A use 1 basic/investigation '调查历史格式'
+orch --as A stop 1 basic/investigation '格式已核实'
+```
+
+`use` 和 MCP `use_playbook` 可同时选用多个方法。重复选用同一 ID 时更新该方法的快照和理由。用 `stop` 或 `stop_playbook` 停用指定 ID。停用后历史仍可查。MCP 的 `playbooks` 依选用顺序返回当前方法，兼容字段 `playbook` 返回最近选用且仍有效的一项。旧事件按当时的单方法语义重放。读取方法、跳过建议步骤均不改变验收条件。
+
+### 驱动边界
+
+同一个 `orch` 处理用户命令和受托工作进程。每次命令按需运行，herdr-core 维持终端。
+
+| 变化 | 负责的代码 | 核心约束 |
+| --- | --- | --- |
+| 项目与存储 | [项目选择](src/project.rs)、[数据库隔离](src/store/scoped.rs) | 每个连接绑定一个作用域，跨项目总览由用户入口汇总 |
+| 资源优先级 | [解析器](src/pack/resolver.rs)、[方法编辑](src/pack/edit.rs) | 查询按资源选来源，定制和提升由用户显式发起 |
+| 运行配置 | [配置层](src/config.rs)、[宿主选择](src/host.rs) | 合并默认偏好，核对指定宿主、模型和权限能力 |
+| 资源定义 | [pack.rs](src/pack.rs) | 管理本地包，调用[编译器](src/pack/compiler.rs)校验文档和关联，通过[宿主适配](src/pack/hosts.rs)管理原生技能链接 |
+| 资源接口 | [service.rs](src/pack/service.rs) | CLI 和 [MCP](src/mcp.rs) 共用文档解析和正文读取 |
+| 共享操作与查询 | [workflow.rs](src/workflow.rs)、[query.rs](src/query.rs) | 跨入口复用工作变更与查询范围 |
+| 项目规则 | [context.rs](src/context.rs)、[项目快照](src/store/rules.rs) | 按项目启用，管理规则原文、版本和适用根目录 |
+| 宿主适配 | [注册与启动计划](src/host.rs)、[Codex](src/host/codex.rs)、[Claude](src/host/claude.rs)、[Console](src/host/console.rs) | 将本次上下文映射为参数和原生文件。运行时由 [Lint](src/lint.rs) 施加目录写入限制 |
+| 参与工作区 | [布局](src/workspace/mod.rs)、[文件管理](src/workspace/files.rs)、[持久化](src/store/workspace.rs) | 按参与分配目录，按启动固定配置，核实目录归属后清理 |
+| 工作规则 | [目标](src/work.rs)、[事实](src/work/fact.rs)、[操作校验](src/work/rules.rs) | 从目标、身份和事实判断能否操作，独立于 SQL 和进程 |
+| 本地事务 | [工作库](src/store.rs)、[事件与投影](src/store/events.rs) | 追加事实与更新当前视图同事务提交。兼容旧 events 表，按增量补齐当前视图 |
+| 会话协调 | [runtime.rs](src/runtime.rs) | 先登记唯一启动请求，释放写锁后创建终端，再核对凭据并确认绑定。工作进程核对绑定后认领或恢复 |
+| 消息投递 | [delivery.rs](src/delivery.rs) | 消息按目标暂存，监听终端空闲事件，恢复绑定后补发 |
+| 本地通信 | [rpc.rs](src/rpc.rs) | Unix Socket、JSON-RPC 握手、响应校验与事件订阅 |
+| 终端交互 | [herdr.rs](src/herdr.rs) | 以 hc 实例、终端地址、创建时间及托管标签核实现场 |
+| 运行观察 | [状态解析](src/herdr/observation.rs)、[终端展示](src/live.rs) | Herdr 提供宿主报告，查询模块按身份裁剪，CLI 和 MCP 共用状态语义 |
+| 命令入口 | [main.rs](src/main.rs) | 解析命令、显示结果、加载模板。console 和 CLI 共用写入校验 |
+
+启动回执丢失时执行 `orch --as A recover 2`，用启动标识查找已有终端并补齐绑定。若原实例确认没有匹配终端，旧凭据作废，可重新 launch。终端退出只影响现场，验收请求和责任从 SQLite 恢复。
+
+### 直属终端与运行状态
+
+`orch launch` 和 MCP `launch_agent` 启动子目标时，优先使用直属父目标在同一 Herdr 实例中的在线绑定。根目标、父目标未绑定或原终端已退出时独立启动。当前调用窗口仅参与工作空间选择。父终端身份核验失败时，先核对绑定再启动。
+
+Herdr 在创建终端时固定 `parent`。父终端退出后子终端继续运行，父目标重新绑定后，既有子终端仍记录启动时的父地址。下一次启动子终端时重新确定父地址。已有窗口的 `bind` 沿用现场关系。工作委托、权限和验收始终依据 SQLite 目标树，业务提醒由 orch 投递，关闭 Herdr 自动输入的父级通知以避免重复。
+
+用 `orch --as A live` 查看 A 的目标及直属下级。MCP 调用 `get_runtime({"target":1})` 返回 `goals` 数组，首项是指定目标，其余为直属下级。托管会话可省略自己的目标编号。单独查询直属下级时只返回该项摘要。摘要隐藏前台进程名、报告标题和正文。终端票据、命令参数和屏幕内容不进入此接口。
+
+| 字段 | 如何解读 |
+| --- | --- |
+| `parent` | Herdr 记录的启动时父终端地址，已有绑定可能没有此值 |
+| `work_status` | 工作库中的认领、送审与验收进度 |
+| `state` | `live` 在线，`finished` 已退出，`unbound` 未绑定，`removed` 已移除，`unavailable` 无法查询 Core，`unknown` 身份或状态无法核实 |
+| `status` | 宿主通过 OSC 7501 报告的 `working`、`idle`、`done`、`blocked`、`error`。空值表示当前无报告，`done` 只表示本轮结束 |
+| `reported`、`turn`、`status_ms` | 是否曾报告、离开 working 的次数、状态最后变化的时间戳（毫秒） |
+| `kind`、`progress` | 宿主提供时显示阻塞原因（授权、提问或登录）及进度 |
+
+### 本地通信与事件订阅
+
+`orch live` 用一条 Unix Socket 连接完成 `hello` 握手和一次 `terminal.list` 批量查询，再按 SQLite 中的关联展示状态。`orch live --watch` 先显示当前快照，再持续输出当前项目关联终端的事件序号、目标、终端地址和事件类型。按 Ctrl+C 结束观察。可在另一窗口退出已绑定的 console，观察 `finished` 事件，再用 `orch show` 核对业务进展。
+
+- 订阅按事件更新内存中的终端快照。每条变化显示对应的运行摘要。MCP `get_runtime` 只查询已有 Core，连接不可用时保留工作状态。
+- 地址优先取 `HC_SOCKET`，其次读取 Herdr 配置中的 `socket`，再按 `HC_SESSION`（默认 default）和 XDG 目录定位。可直接传入绝对路径，例如 `HC_SOCKET=/path/to/core.sock orch live`。
+- 连接使用第 1 代 JSON-RPC 2.0 行协议。查询、启动、读屏、提醒和回执恢复直接请求本地 Core。服务未启动时尝试 `hc server start`，交互接管用 `hc attach`。
+- 普通订阅连接专收通知。断线、心跳超时或漏报后按 1 至 8 秒退避重连，读取新快照。重连等待原服务可用。对业务操作的确认仍以工作记录为准，断线期间的逐条事件无法保证补齐。
+
+### 用真实 herdr-core 终端走一遍
+
+先按上节导入 basic，再在项目根目录执行。需要 `hc` 在 PATH 中，已用 macOS 和 hc 0.1.23 验证。`console` 是交互练习终端，手动扮演 B，无需模型账号。以下按新项目的编号演示，已有数据时用实际返回的编号。
+
+```sh
+hc -V
+orch --as user new A '核查入门流程' '覆盖空库和已有目标的情况'
+orch --as A claim 1 '当前对话' --role basic/engineer
+orch --as A use 1 basic/investigation '检查命令是否可复现'
+orch --as A delegate 1 B '核对编号说明' '用户可能复用旧库' '非空库也能找到正确目标'
+orch --as A launch 2 console --role basic/researcher
+orch live
+orch attach 2
+```
+
+在 `G2 >` 提示符输入 `plan 只检查空库`。按 `Ctrl+\` 脱离，B 仍在运行。在原终端查看方案并纠偏。
+
+```sh
+orch live
+orch --as user feedback 2 '也请检查非空库' --notify
+orch read 2
+orch attach 2
+```
+
+在 `G2 >` 中输入以下命令，反馈号用 `show` 中 `#` 后的数字。参数有空格时加引号。
+
+```text
+show
+reply 8 已补充非空库
+plan 对照已有目标和新建时返回的编号
+submit 使用实际编号 'README 的编号说明及 new 命令回执'
+exit
+```
+
+`exit` 结束终端。`live` 同时显示终端退出和业务待验收。A 复核后用实际请求号验收，用户最后复核根目标。需返工时用 `reject` 替换 `accept` 并写明原因，旧终端已退出时重新 `launch`，相同承担者可从历史继续。
+
+```sh
+orch show 2
+orch --as A accept 2 11 '已对照非空库的实际编号'
+orch --as A submit 1 '两种场景都可定位' '见 G2 复查及 README 操作步骤'
+orch --as user accept 1 13 '已复核操作步骤'
+```
+
+### 接入已有会话或启动 Agent
+
+同一项目启动的终端共用一个 Herdr Space，每个承担者使用一个 Tab。首次绑定带 Space 标签的终端时沿用它的 Space 和 Tab。直接启动时优先沿用发起终端的 Space，否则自动生成。工作库保存这些 ID，后续从其他窗口启动也沿用原分组。同一承担者负责多个目标时，多个终端可以共用一个 Tab。新建空间和标签页由 Herdr 命名。
+
+- **当前对话直接负责**。在 hc 终端内用 `orch --as A bind 1 "$HC_TERMINAL_ID"` 代替 `claim`。也可从 `hc ls` 找到地址，用 `bind 1 t3` 关联。普通对话继续使用 `claim`。
+- **启动独立承担者**。对新委托的 G2，用 `orch --as A launch 2 codex --role 核查员` 或 `launch 2 claude` 代替 `console`。使用本机已安装且已登录的 CLI。宿主收到身份、目标、验收要求和数据库操作指引。启动后用 `live`、`read 2` 或 `attach 2` 检查登录和交互提示。
+- **联系上下级**。托管 Agent 可用 `orch send parent '需要旧版样本'` 联系直属上级，或 `orch send 2 '样本已就绪'` 联系直属子目标。手动会话加 `--as B`，有多个可能的来源时用 `orch --as B send parent '消息' --from 2`。消息在接收目标的 `show` 中可查。
+- **提醒**。`feedback`、`reject` 加 `--notify` 提醒负责人，子目标 `submit --notify` 提醒直属上级。也可用 `orch --as user notify 2` 单独提醒。
+- **延迟投递**。消息和提醒先存入 SQLite。按需启动的后台进程等待托管或已绑定的模型终端报告 `idle`，发送时再次检查空闲条件。忙碌、等待授权或状态未知时保留消息。终端退出后，重新 `launch` 或 `bind` 会继续投递。练习用的 console 只接收 `show`。队列清空后进程退出。发送回执丢失时可能重复提醒，实际答复和验收以工作记录为准。
+- **恢复与隔离**。`tree` 和 `show` 只读工作库。`live` 另查当前 hc 实例。启动时先写入带唯一标识的终端关联，工作进程核实已提交的绑定后认领或恢复。原终端在线时拒绝重复启动。退出后重新 `launch` 会创建新会话，沿用角色并读取工作记录。切换 hc 实例时需先恢复原实例配置。
+
+### 手动协作
+
+下面的例子从已导入 basic 且尚未创建目标的项目开始。各会话在同一个已登记项目内执行命令，或用 `--project` 选择同一项目。`G1` 表示目标 1，`#7` 表示事件 7，命令只填数字，以实际输出为准。
+
+**用户** 指定当前对话的 Agent 为 A，交给它一件只读调研工作。
+
+```sh
+orch --as user new A '评估首次试用体验' '列出可复现的操作障碍和改进建议'
+```
+
+**给当前会话的提示词**
+
+> 你是 A。请用 `orch --as A claim 1 '主会话'` 认领，执行 `orch --as A use 1 basic/investigation '核对首次试用路径'`。独立检查帮助信息。用 delegate 把 README 命令核对委托给 B，说明理由和检查条件，告诉我子目标编号。用 tree 检查反馈与下级送审，独立复查后再 accept 或 reject。综合结果后 submit 给我。只读调研，使用 `orch -h` 查命令。
+
+**给另一会话的提示词**（将 2 换成实际子目标编号）
+
+> 你是 B。执行 `orch --as B claim 2 '核对会话'`，按契约独立核对文档和 CLI 帮助。用 plan 写一句方案。查 `orch show 2`，用 reply 答复反馈。用 submit 提交结果和可核查的文件位置、命令及观察结果。只读调研。
+
+**用户** 通过目标树定位会话，必要时直接在该会话发言，或留下可追溯的反馈。
+
+```sh
+orch tree
+orch show 2
+orch --as user feedback 2 '也请核对非空库的编号提示'
+```
+
+反馈和送审需要会话主动读取。会话已停下时，提示它再次查看 `tree` 和 `show`。同一承担者换窗口可执行 `orch --as B resume 2 '新窗口'`。A 送审后查看 `show 1`，核对依据，再用实际送审编号和复查结论执行 `orch --as user accept 1 送审编号 '复查结论'` 或 `reject`。
+
+### 试用边界
+
+每个项目独立维护目标树，所有直属子目标均须通过，每个目标使用一条文本验收约定。用户和未指定身份的本地查询保留完整视图。显式 Agent 身份可看自身目标与直属子目标交付摘要。复查时，`show`、`tree` 和 MCP 的 `get_goal`、`get_tree` 会提示待答用户反馈数量（`pending_feedback_count`）。直属上级仅能看到数量，可据此决定是否先联系负责人。验收通过会关闭剩余待答项。反馈正文、工作历史、原文快照、消息和终端访问限本人及用户。托管会话另核验绑定凭据。身份由可信本机会话提供，所有能直接访问工作库的人仍可读取数据库。工作目录默认共享，写入分工及证据复查由使用者负责。契约改版和换人仍在设计范围内。
+
+## 验证
+
+运行 `cargo test --release --locked` 检查旧事件重建、事务回滚及资源包管理。安装 `hc` 后运行以下命令覆盖全部测试。
+
+```sh
+cargo test --release --locked -- --include-ignored
+```
+
+[多项目回归](tests/common/projects.rs) 在临时用户目录验证并发编号、跨项目凭据、单项回退、方法提升、配置优先级、原生链接及旧库迁移。需要终端的联测使用独立 hc 实例。模型启动参数由本地替身检查，真实终端交互由 `console` 验证。
+
+## 从这里接手
+
+| 你要解决的问题 | 先读 | 再看 |
+| --- | --- | --- |
+| 从旧库切换到用户工作库 | [旧项目迁移](#旧项目迁移) | [当前存储结构](docs/data-model.md#当前存储结构) |
+| 定制项目方法并跨项目复用 | [Pack 逐资源覆盖](#pack-逐资源覆盖) | [资源包编写说明](orchestrator-packs/README.md) |
+| 第一次了解系统 | [整体关系](docs/orchestrator-prd.md#整体关系) | [不变量](docs/orchestrator-prd.md#3-不变量)与[模块权限](docs/orchestrator-prd.md#6-模块) |
+| 从目标拆分或成果发现偏差 | [用户从目标和结果了解工作](docs/orchestrator-prd.md#用户从目标和结果了解工作) | [用户直接指正工作](docs/orchestrator-prd.md#用户直接指正工作) |
+| 讨论 Owner 如何同时执行、委托和管理 | [委托与并行](docs/orchestrator-prd.md#委托与并行) | [目标类型的取舍](docs/design-notes.md#为什么移除互斥的目标类型) |
+| 设计角色或组合多个 Playbook | [角色与工作方法](docs/orchestrator-prd.md#角色与工作方法) | [节点与宿主 Skill](docs/orchestrator-prd.md#playbook-节点与宿主-skill)和[告知](docs/orchestrator-prd.md#8-告知) |
+| 中途改选方法或丢失宿主待办 | [方法组合与执行计划](docs/orchestrator-prd.md#方法组合与执行计划) | [从缺陷修复转入数据迁移](docs/design-notes.md#从缺陷修复转入数据迁移) |
+| 编写或改进 Playbook | [节点示例](docs/design-notes.md#playbook-节点示例) | [缺陷修复基础模板与改进示例](docs/design-notes.md#从基础模板逐步改进) |
+| 判断谁能决定、谁能执行 | [授权与规则来源](docs/orchestrator-prd.md#授权与规则来源) | [动作与决定权](docs/orchestrator-prd.md#动作与决定权) |
+| 讨论 Policy、Lint 和方法迁移 | [规则与阻断](docs/orchestrator-prd.md#policy-与-lint)和[方法改进与迁移](docs/orchestrator-prd.md#方法改进与迁移) | [代码边界建议](docs/design-notes.md#代码边界建议)和[并行工作与项目限制示例](docs/data-model.md#并行工作与项目限制示例) |
+| 处理认领、中断、换人、验收 | [目标进展](docs/orchestrator-prd.md#5-目标有哪些进展)和[权限](docs/orchestrator-prd.md#9-工作与参与的权限) | [跨会话接替示例](docs/data-model.md#连贯示例) |
+| 追溯决定、设计存储或接入宿主 | [历史依据](docs/orchestrator-prd.md#决策和历史依据)、[告知](docs/orchestrator-prd.md#8-告知)和[数据保留](docs/orchestrator-prd.md#11-数据保留与恢复) | [数据模型草案](docs/data-model.md) |
+| 继续产品设计或准备实现 | [后续讨论与跟踪](docs/discussion-roadmap.md) | [实现与验证依据](docs/design-notes.md#实现与验证依据)和[设计检验场景](docs/orchestrator-prd.md#10-设计检验场景) |
+
+## 如何维护
+
+1. 先定位这次要改变的行为、谁有权决定，以及受影响的 PRD 条款。
+2. 已确认的业务规则只改 PRD。设计理由放在[设计笔记](docs/design-notes.md)，待决问题和进度统一在[讨论跟踪表](docs/discussion-roadmap.md)维护，字段和数据样例放在[数据模型草案](docs/data-model.md)。出现差异时按 PRD 校正示例。
+3. 用受影响的场景检查正常路径、失败路径和换人后的结果。若发现规则不足，明确写下待决问题以及不同答案会影响什么。
+4. 交接时说明本轮确认了什么、依据在哪里、哪些仍未验证。在跟踪表中勾选已解决的问题，附上结论或验证记录的链接。

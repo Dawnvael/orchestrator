@@ -1,0 +1,436 @@
+use super::Project;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdout, Stdio},
+};
+
+pub(super) struct Client {
+    child: Child,
+    output: BufReader<ChildStdout>,
+    id: u64,
+}
+
+impl Client {
+    fn connect(project: &Project, actor: &str) -> Self {
+        Self::start(project.orch(&["--as", actor, "mcp"]))
+    }
+
+    pub(super) fn start(mut command: std::process::Command) -> Self {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let mut client = Self {
+            child,
+            output,
+            id: 0,
+        };
+        let init = client.request("initialize",json!({
+            "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"orch-test","version":"1"}
+        }));
+        assert!(init["capabilities"]["tools"].is_object());
+        client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        client
+    }
+
+    fn send(&mut self, value: Value) {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{value}").unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        self.send(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}));
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["id"], self.id, "{line}");
+        assert!(response.get("error").is_none(), "{line}");
+        response["result"].clone()
+    }
+
+    pub(super) fn call(&mut self, name: &str, arguments: Value) -> Value {
+        let result = self.request("tools/call", json!({"name":name,"arguments":arguments}));
+        assert_ne!(result["isError"], true, "{result}");
+        result["structuredContent"].clone()
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        let _ = self.child.wait();
+    }
+}
+
+impl Client {
+    pub(super) fn text(&mut self, name: &str, arguments: Value) -> String {
+        let result = self.request("tools/call", json!({"name":name,"arguments":arguments}));
+        assert_ne!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+
+    fn denied(&mut self, name: &str, arguments: Value) {
+        let result = self.request("tools/call", json!({"name":name,"arguments":arguments}));
+        assert_eq!(result["isError"], true, "{result}");
+    }
+}
+
+#[test]
+fn progressive_disclosure_and_live_updates() {
+    let project = Project::new();
+    let mut client = Client::connect(&project, "A");
+    let tools = client.request("tools/list", json!({}));
+    assert!(!tools.to_string().contains("get_skill"));
+    assert!(!tools.to_string().contains("list_skills"));
+    project.run(&["--as", "user", "pack", "init", "demo"]);
+    let pack = project.path().join("demo");
+    fs::write(pack.join("roles/dev.md"), "# 工程师\n## 职责\n实现").unwrap();
+    for index in 0..15 {
+        fs::write(
+            pack.join(format!("playbooks/task{index}.md")),
+            format!(
+                "---\ndescription: 方法 {index}\n---\n# 工作\n## 复现\n检查 A\n## 定位\n检查 B"
+            ),
+        )
+        .unwrap();
+    }
+    project.run(&["pack", "add", "demo"]);
+    let list = client.text("list_resources", json!({"kind":"playbook"}));
+    assert_eq!(list.lines().count(), 15);
+    assert!(!list.contains("检查"));
+    let inspect = client.text(
+        "inspect_resources",
+        json!({"kind":"playbook","ids":["demo/task2","demo/task1"]}),
+    );
+    assert!(inspect.find("task2").unwrap() < inspect.find("task1").unwrap());
+    assert!(inspect.contains("复现") && !inspect.contains("检查"));
+    let read = json!({"kind":"playbook","id":"demo/task2","section":"复现"});
+    let section = client.text("read_resource", read.clone());
+    assert!(section.contains("检查 A") && !section.contains("检查 B"));
+    project.run(&["--as", "user", "new", "A", "test", "proof"]);
+    client.call(
+        "claim_goal",
+        json!({"target":1,"session":"main","role":"demo/dev"}),
+    );
+    client.call(
+        "use_playbook",
+        json!({"target":1,"id":"demo/task2","reason":"reproduce"}),
+    );
+    fs::write(pack.join("playbooks/task2.md"), "# 更新\n## 复现\n新版").unwrap();
+    assert!(client.text("read_resource", read).contains("新版"));
+    assert!(
+        client
+            .text(
+                "inspect_resources",
+                json!({"kind":"playbook","ids":["demo/task2"]})
+            )
+            .contains("更新")
+    );
+    assert_eq!(
+        client.text(
+            "read_resource",
+            json!({"kind":"role","id":"demo/dev","section":"职责"})
+        ),
+        "## 职责\n\n实现"
+    );
+    project.run(&["--as", "user", "pack", "remove", "demo"]);
+    assert!(
+        client
+            .text("list_resources", json!({"kind":"role"}))
+            .contains("暂无")
+    );
+    let pinned = client.call("get_goal_resources", json!({"target":1}));
+    assert!(
+        pinned["playbook"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("检查 A")
+    );
+    assert_eq!(client.request("tools/list", json!({})), tools);
+}
+
+#[test]
+fn work_lifecycle() {
+    let project = Project::new();
+    let mut user = Client::connect(&project, "user");
+    let mut owner = Client::connect(&project, "A");
+    let mut worker = Client::connect(&project, "B");
+    let root = json!({"owner":"A","title":"root","check":"tests"});
+    worker.denied("create_goal", root.clone());
+    user.call("create_goal", root);
+    owner.call("claim_goal", json!({"target":1,"session":"main"}));
+    owner.call(
+        "delegate",
+        json!({"target":1,"owner":"B","title":"test","why":"review","check":"proof"}),
+    );
+    worker.call("claim_goal", json!({"target":2,"session":"worker"}));
+    worker.call("send_message", json!({"to":"parent","text":"checking"}));
+    assert!(
+        owner.call("get_goal", json!({"target":1}))["messages"]
+            .to_string()
+            .contains("checking")
+    );
+    let feedback = user.call("feedback", json!({"target":2,"text":"check old data"}));
+    worker.call(
+        "reply",
+        json!({"target":2,"feedback":feedback["event"],"text":"checked"}),
+    );
+    worker.call("update_plan", json!({"target":2,"text":"run tests"}));
+    let submit = json!({"target":2,"result":"done","evidence":"report"});
+    let first = worker.call("submit", submit.clone());
+    let review = json!({"target":2,"request":first["event"],"reason":"missing version"});
+    user.denied("accept", review.clone());
+    owner.call("reject", review.clone());
+    worker.call("resume", json!({"target":2,"session":"other"}));
+    let second = worker.call("submit", submit);
+    owner.denied("accept", review);
+    user.call("feedback", json!({"target":2,"text":"late feedback"}));
+    let child = owner.call("get_goal", json!({"target":2}));
+    let parent = owner.call("get_goal", json!({"target":1}));
+    let tree = owner.call("get_tree", json!({}));
+    assert_eq!(child["feedback"], json!({}));
+    assert_eq!(child["pending_feedback_count"], 1);
+    assert_eq!(parent["children"][0]["pending_feedback_count"], 1);
+    assert_eq!(tree["goals"][1]["pending_feedback_count"], 1);
+    for summary in [child, parent, tree] {
+        assert!(!summary.to_string().contains("late feedback"));
+    }
+    owner.denied("get_history", json!({"target":2}));
+    owner.call(
+        "accept",
+        json!({"target":2,"request":second["event"],"reason":"checked"}),
+    );
+    let finished = worker.call("get_goal", json!({"target":2}));
+    assert_eq!(finished["feedback"], json!({}));
+    assert_eq!(
+        owner.call("get_goal", json!({"target":2}))["pending_feedback_count"],
+        0
+    );
+    assert_eq!(finished["request"], Value::Null);
+    assert!(
+        user.call("get_history", json!({"target":2}))
+            .to_string()
+            .contains("late feedback")
+    );
+    let final_request = owner.call(
+        "submit",
+        json!({"target":1,"result":"done","evidence":"review"}),
+    );
+    user.call(
+        "accept",
+        json!({"target":1,"request":final_request["event"],"reason":"verified"}),
+    );
+    assert_eq!(
+        user.call("get_tree", json!({}))["goals"][0]["status"],
+        "完成"
+    );
+    assert!(
+        user.call("get_history", json!({"target":2}))
+            .to_string()
+            .contains("missing version")
+    );
+}
+
+#[test]
+#[ignore = "requires hc"]
+fn mcp_launch_and_bound_identity() {
+    let super::herdr::Core(ref project) = super::herdr::Core(Project::new());
+    project.run(&["--as", "user", "new", "A", "review", "proof"]);
+    project.run(&["--as", "A", "claim", "1", "parent"]);
+    let mut owner = Client::connect(project, "A");
+    owner.call(
+        "delegate",
+        json!({"target":1,"owner":"B","title":"check","check":"proof","why":"tests","slug":"verify"}),
+    );
+    let terminal = owner.call("launch_agent", json!({"target":2,"host":"console"}));
+    project.until(&["read", "2"], "G2 >");
+    let runtime = owner.call("get_runtime", json!({"target":1}));
+    assert_eq!(runtime["goals"][0]["state"], "unbound");
+    let child = &runtime["goals"][1];
+    assert_eq!(child["state"], "live");
+    assert_eq!(child["terminal"], terminal["terminal"]);
+    assert!(child["parent"].is_null());
+    assert!(child.get("foreground").is_none() && child.get("ticket").is_none());
+    let db = rusqlite::Connection::open(project.path().join("work.sqlite3")).unwrap();
+    let ticket:String=db.query_row("SELECT json_extract(body,'$.terminal.ticket') FROM events WHERE target=2 AND action='claim'",[],|row|row.get(0)).unwrap();
+    let mut command = project.orch(&["mcp"]);
+    command
+        .env("ORCH_TICKET", ticket)
+        .env("HC_TERMINAL_ID", terminal["terminal"].as_str().unwrap());
+    let mut worker = Client::start(command);
+    assert_eq!(worker.call("get_goal", json!({}))["owner"], "B");
+    worker.denied("get_runtime", json!({"target":1}));
+    assert_eq!(
+        worker.call("get_runtime", json!({}))["goals"][0]["state"],
+        "live"
+    );
+    worker.denied("update_plan", json!({"target":1,"text":"wrong"}));
+    owner.denied("get_workspace", json!({"target":2}));
+    let workspace = worker.call("get_workspace", json!({}));
+    assert!(
+        workspace["workspaces"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("g002-工程师-verify-e01")
+    );
+    assert!(!workspace.to_string().contains("ticket"));
+    let request = worker.call("submit", json!({"result":"ok","evidence":"report"}));
+    owner.call(
+        "accept",
+        json!({"target":2,"request":request["event"],"reason":"checked"}),
+    );
+    assert_eq!(
+        owner.call("get_goal", json!({"target":2}))["status"],
+        "完成"
+    );
+}
+
+#[test]
+fn multiple_methods_replay_and_visibility() {
+    let p = Project::new();
+    p.run(&["--as", "user", "pack", "init", "kit"]);
+    for name in ["one", "two"] {
+        fs::write(p.path().join(format!("kit/playbooks/{name}.md")), name).unwrap();
+    }
+    fs::write(
+        p.path().join("kit/policies/check.md"),
+        "# Check\n## Version\ncheck version",
+    )
+    .unwrap();
+    p.run(&["pack", "add", "kit"]);
+    p.run(&["--as", "user", "policy", "enable", "kit/check"]);
+    p.run(&["--as", "user", "new", "A", "root", "proof"]);
+    let mut a = Client::connect(&p, "A");
+    let claim = a.call("claim_goal", json!({"target":1,"session":"manual"}));
+    assert_eq!(claim["context"], a.call("get_context", json!({})));
+    assert!(
+        a.text(
+            "read_resource",
+            json!({"kind":"policy","id":"kit/check","section":"Version"})
+        )
+        .contains("check version")
+    );
+    p.run(&["--as", "A", "use", "1", "kit/one", "first"]);
+    let second = json!({"target":1,"id":"kit/two","reason":"also"});
+    a.call("use_playbook", second.clone());
+    assert_eq!(
+        a.call("get_goal", json!({"target":1}))["playbooks"],
+        json!(["kit/one", "kit/two"])
+    );
+    a.call("stop_playbook", second.clone());
+    a.denied("stop_playbook", second);
+    rusqlite::Connection::open(p.path().join("work.sqlite3"))
+        .unwrap()
+        .execute("DELETE FROM goal_view_v1", [])
+        .unwrap();
+    let snapshots = a.call("get_goal_resources", json!({"target":1}));
+    assert_eq!(snapshots["playbook"]["content"], "one");
+    assert_eq!(snapshots["playbooks"].as_array().unwrap().len(), 1);
+    p.run(&["--as", "A", "delegate", "1", "B", "child", "test", "proof"]);
+    p.run(&["--as", "B", "claim", "2", "worker"]);
+    p.run(&["--as", "B", "plan", "2", "private-plan"]);
+    p.run(&["--as", "B", "delegate", "2", "C", "nested", "why", "check"]);
+    assert_eq!(
+        a.call("get_tree", json!({}))["goals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for op in [
+        "get_goal",
+        "get_history",
+        "get_goal_resources",
+        "get_runtime",
+    ] {
+        a.denied(op, json!({"target":3}));
+    }
+    a.denied("get_history", json!({"target":2}));
+    assert!(!p.run(&["--as", "A", "show", "2"]).contains("private-plan"));
+    assert!(!p.run(&["--as", "A", "tree"]).contains("nested"));
+    assert!(p.run(&["--as", "B", "tree"]).contains("nested"));
+    assert!(p.run(&["tree"]).contains("private-plan"));
+}
+
+#[test]
+fn partial_projection_and_repeated_selection_preserve_current_versions() {
+    let p = Project::new();
+    p.run(&["--as", "user", "new", "A", "first", "proof"]);
+    p.run(&["--as", "A", "claim", "1", "manual"]);
+    for (name, text) in [("one.md", "old"), ("two.md", "other"), ("one.md", "new")] {
+        fs::write(p.path().join(name), text).unwrap();
+        p.run(&["--as", "A", "use", "1", name, "practice"]);
+    }
+    p.run(&["--as", "user", "new", "B", "second", "proof"]);
+    rusqlite::Connection::open(p.path().join("work.sqlite3"))
+        .unwrap()
+        .execute("DELETE FROM goal_view_v1 WHERE target=1", [])
+        .unwrap();
+    let mut a = Client::connect(&p, "A");
+    let current = a.call("get_goal_resources", json!({"target":1}));
+    assert_eq!(current["playbooks"].as_array().unwrap().len(), 2);
+    assert_eq!(current["playbook"]["content"], "new");
+    p.run(&["--as", "A", "stop", "1", "one.md", "done"]);
+    assert_eq!(
+        a.call("get_goal_resources", json!({"target":1}))["playbook"]["content"],
+        "other"
+    );
+    p.run(&["--as", "A", "submit", "1", "result", "proof"]);
+    p.fails(&["--as", "A", "stop", "1", "two.md", "late"], "已送审");
+}
+
+#[test]
+#[ignore = "requires hc"]
+fn runtime_observes_direct_reports_without_disclosing_terminal_details() {
+    let super::herdr::Core(ref p) = super::herdr::Core(Project::new());
+    p.run(&["--as", "user", "new", "A", "root", "proof"]);
+    p.run(&["--as", "user", "launch", "1", "console"]);
+    p.until(&["read", "1"], "G1 >");
+    p.run(&["--as", "A", "delegate", "1", "B", "task", "why", "proof"]);
+    p.script(
+        "codex",
+        r"printf '\033]7501;state=working:\007\033]7501;state=blocked:\007'
+exec /bin/cat",
+    );
+    super::output(&mut p.with_scripts(&["--as", "A", "launch", "2", "codex"]));
+    p.until(&["--as", "A", "live"], "blocked");
+    let mut a = Client::connect(p, "A");
+    let runtime = a.call("get_runtime", json!({"target":1}));
+    let child = &runtime["goals"][1];
+    assert_eq!(child["parent"], runtime["goals"][0]["terminal"]);
+    assert_eq!(child["status"], "blocked");
+    assert_eq!(child["turn"], 1);
+    assert_eq!(child["reported"], true);
+    assert_eq!(child["work_status"], "进行中");
+    assert!(child["status_ms"].is_number());
+    for key in [
+        "msg",
+        "title",
+        "foreground",
+        "argv",
+        "labels",
+        "ticket",
+        "screen",
+    ] {
+        assert!(child.get(key).is_none());
+    }
+    assert_eq!(
+        a.call("get_runtime", json!({"target":2}))["goals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    a.denied("get_goal_resources", json!({"target":2}));
+    p.fails(&["--as", "A", "read", "2"], "仅本人");
+    let mut command = p.orch(&["--as", "A", "mcp"]);
+    command.env("HC_SOCKET", p.path().join("missing.sock"));
+    let mut offline = Client::start(command);
+    let view = offline.call("get_runtime", json!({"target":1}));
+    assert_eq!(view["goals"][1]["state"], "unavailable");
+    assert!(!p.path().join("missing.sock").exists());
+}

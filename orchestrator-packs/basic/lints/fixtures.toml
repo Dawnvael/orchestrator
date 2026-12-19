@@ -1,0 +1,2 @@
+description = "保护项目的原始测试样本，验证时在其他目录操作副本"
+deny_write = ["tests/fixtures"]
