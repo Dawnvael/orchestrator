@@ -1,10 +1,10 @@
 use crate::{
-    delivery,
+    control, delivery,
     pack::service::Index,
     query::View,
     runtime,
     store::Store,
-    work::{Actor, Change, Fact, Id, Receipt},
+    work::{Actor, Change, Fact, Id, Receipt, control::Control},
     workflow,
     workflow::record,
 };
@@ -65,6 +65,13 @@ impl Server {
             Ok(value) => CallToolResult::structured(value),
             Err(error) => failure(error),
         }
+    }
+
+    fn control(&self, target: Id, action: Control) -> CallToolResult {
+        self.query(|store| {
+            let report = control::apply(store, self.actor()?, target, action)?;
+            Ok(serde_json::to_value(report)?)
+        })
     }
 
     fn resource(
@@ -223,6 +230,38 @@ struct Read {
 #[serde(deny_unknown_fields)]
 struct Target {
     target: Option<Id>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Pause {
+    target: Id,
+    reason: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Close {
+    target: Id,
+    reason: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Continue {
+    target: Id,
+    #[serde(default)]
+    owner_only: bool,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Replace {
+    target: Id,
+    owner: String,
+    title: String,
+    check: String,
+    reason: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -396,6 +435,8 @@ impl Server {
                     json!({
                         "id": id, "parent": goal.parent, "title": goal.title,
                         "owner": goal.owner, "status": goal.status(),
+                        "paused_by": goal.paused_by, "closed": goal.closed,
+                        "replacement": goal.replacement, "predecessor": goal.predecessor,
                         "pending_feedback_count": view.pending_feedback_count(*id)
                     })
                 })
@@ -437,6 +478,8 @@ impl Server {
                 "id": id, "parent": current.parent, "owner": current.owner,
                 "title": current.title,"slug":current.slug, "check": current.check, "why": current.why,
                 "status": current.status(), "plan": current.plan, "feedback": current.pending,
+                "paused_by": current.paused_by, "closed": current.closed,
+                "replacement": current.replacement, "predecessor": current.predecessor,
                 "pending_feedback_count": view.pending_feedback_count(id),
                 "result": current.result, "evidence": current.evidence, "request": current.request(),
                 "children": children, "messages": messages,
@@ -484,6 +527,49 @@ impl Server {
                 check: args.check,
             })
         })
+    }
+
+    #[tool(description = "用户暂停目标及未结束的下级，返回终端打断结果。")]
+    fn pause_goal(&self, Parameters(args): Parameters<Pause>) -> CallToolResult {
+        self.control(
+            args.target,
+            Control::Pause {
+                reason: args.reason,
+            },
+        )
+    }
+
+    #[tool(description = "用户解除指定来源的暂停。owner_only 只恢复负责人，分支单独继续。")]
+    fn continue_goal(&self, Parameters(args): Parameters<Continue>) -> CallToolResult {
+        self.control(
+            args.target,
+            Control::Continue {
+                owner_only: args.owner_only,
+            },
+        )
+    }
+
+    #[tool(description = "用户取消目标及未结束的下级，必须给出原因。")]
+    fn close_goal(&self, Parameters(args): Parameters<Close>) -> CallToolResult {
+        self.control(
+            args.target,
+            Control::Close {
+                reason: args.reason,
+            },
+        )
+    }
+
+    #[tool(description = "用户确认后关闭旧根目标，创建承接目标并返回编号。")]
+    fn replace_goal(&self, Parameters(args): Parameters<Replace>) -> CallToolResult {
+        self.control(
+            args.target,
+            Control::Replace {
+                owner: args.owner,
+                title: args.title,
+                check: args.check,
+                reason: args.reason,
+            },
+        )
     }
 
     #[tool(

@@ -3,6 +3,7 @@ pub struct Batch {
     pub last: Id,
     pub lines: Vec<String>,
     pub remind: bool,
+    pub resume: bool,
 }
 
 pub(crate) fn enqueue(
@@ -48,12 +49,13 @@ impl Store {
         let tx = self.0.transaction()?;
         events::synchronize(&tx)?;
         let recipient = tx.read_goal(target)?;
-        if recipient.done() || recipient.binding.as_ref() != Some(binding) {
+        if !recipient.running_allowed() || recipient.binding.as_ref() != Some(binding) {
             return Ok(None);
         }
         let mut lines = Vec::new();
         let mut last = 0;
         let mut remind = false;
+        let mut resume = false;
         {
             let mut stmt = tx.prepare(
                 "SELECT d.id,d.message,e.action,e.target,e.id FROM deliveries d
@@ -68,6 +70,10 @@ impl Store {
                     continue;
                 }
                 if let Some(action) = row.get::<_, Option<String>>(2)? {
+                    if action == "continue" {
+                        resume = recipient.session.is_some() && recipient.request().is_none();
+                        continue;
+                    }
                     remind = remind
                         || reminder_valid(&tx, &recipient, &action, row.get(3)?, row.get(4)?)?;
                 } else {
@@ -80,6 +86,7 @@ impl Store {
             last,
             lines,
             remind,
+            resume,
         }))
     }
 

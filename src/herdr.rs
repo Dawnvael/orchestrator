@@ -27,6 +27,34 @@ pub fn status(info: &Value) -> Option<&str> {
         .or_else(|| info["status"].as_str())
 }
 
+/// Only interrupt a verified, active model turn. A blind control key could
+/// cancel a shell command or dismiss a user's pending permission prompt.
+pub fn interrupt(binding: &Binding) -> Result<String> {
+    let mut rpc = Rpc::connect(false)?;
+    let info = rpc.inspect(binding)?;
+    if info.is_null() || info["state"] == "finished" {
+        return Ok("终端已退出".into());
+    }
+    ensure!(info["state"] == "live", "终端状态未知");
+    match status(&info) {
+        Some("working") => {}
+        Some("idle" | "done") => return Ok("当前无工作轮次".into()),
+        Some("blocked") => return Ok("正在等待交互，请核对现场".into()),
+        _ => return Ok("无法确认当前轮次，请核对现场".into()),
+    }
+    let result = rpc.call(
+        "terminal.interrupt",
+        json!({"terminal": binding.address, "timeout": 2.0}),
+    )?;
+    Ok(match result["outcome"].as_str() {
+        Some("stopped") => "当前轮次已中断",
+        Some("exited") => "终端已退出",
+        Some("still_working") => "仍在执行，请重新核对",
+        _ => "中断结果未知，请核对现场",
+    }
+    .into())
+}
+
 pub struct Snapshot {
     core: String,
     terminals: HashMap<String, Value>,

@@ -3,6 +3,8 @@
 use std::{path::Path, process::Command};
 use tempfile::TempDir;
 
+#[path = "common/control.rs"]
+mod control;
 #[path = "common/herdr.rs"]
 mod herdr;
 #[path = "common/hosts.rs"]

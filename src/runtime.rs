@@ -10,7 +10,7 @@ use std::{env, os::unix::process::CommandExt, path::Path, thread, time::Duration
 
 fn check(actor: &Actor, g: &Goal, goals: &Goals) -> Result<()> {
     actor.manage(goals, g)?;
-    ensure!(!g.done(), "目标已完成");
+    g.ensure_running()?;
     if g.session.is_some() && g.binding.is_none() {
         ensure!(
             actor.name == "user" || actor.name == g.owner,
@@ -31,6 +31,7 @@ pub fn bind(
     let before = store.snapshot()?;
     let g = goal(&before, id)?;
     actor.authorize(&g.owner, Some(g))?;
+    g.ensure_running()?;
     ensure!(
         expected_resume.is_none_or(|resume| g.session.is_some() == resume),
         "目标认领状态已变化"
@@ -52,14 +53,10 @@ pub fn bind(
         );
         for other in goals
             .values()
-            .filter(|other| !other.done() && other.owner != g.owner)
+            .filter(|other| !other.done() && !other.closed && other.owner != g.owner)
         {
             if let Some(b) = &other.binding {
-                ensure!(
-                    (b.core.as_str(), &b.address, b.created_ms)
-                        != (binding.core.as_str(), &binding.address, binding.created_ms),
-                    "终端已关联其他承担者"
-                );
+                ensure!(b.identity() != binding.identity(), "终端已关联其他承担者");
             }
         }
         if let Some(space) = herdr::layout_label(&info, "herdr.space") {
@@ -100,15 +97,73 @@ pub fn launch(
         role.as_deref().is_none_or(|name| !name.trim().is_empty()),
         "角色不能为空"
     );
+    start(
+        store,
+        path,
+        actor,
+        id,
+        Start::Requested {
+            host,
+            role,
+            profile,
+        },
+    )
+}
+
+enum Start<'a> {
+    Requested {
+        host: Option<String>,
+        role: Option<String>,
+        profile: Option<String>,
+    },
+    Restart(&'a Binding),
+}
+
+pub fn restart(store: &mut Store, actor: &Actor, id: Id, binding: &Binding) -> Result<String> {
+    let path = Path::new(store.path()?).to_owned();
+    start(store, &path, actor, id, Start::Restart(binding))
+}
+
+fn start(
+    store: &mut Store,
+    path: &Path,
+    actor: &Actor,
+    id: Id,
+    start: Start<'_>,
+) -> Result<String> {
     let before = store.snapshot()?;
     let g = goal(&before, id)?;
     check(actor, g, &before)?;
+    let (host, role, profile, prior) = match start {
+        Start::Requested {
+            host,
+            role,
+            profile,
+        } => (host, role, profile, None),
+        Start::Restart(binding) => {
+            ensure!(
+                binding.ticket.is_some() && g.binding.as_ref() == Some(binding),
+                "托管终端已变化"
+            );
+            ensure!(g.request().is_none(), "已送审，等待复查");
+            let run = store
+                .workspaces(Some(id))?
+                .into_iter()
+                .flat_map(|workspace| workspace.runs)
+                .find(|run| run.binding.as_ref() == Some(binding))
+                .context("缺少原运行配置，请手动 launch")?;
+            (Some(run.host), None, run.profile, Some(run.config))
+        }
+    };
     let mut scope = store.scope()?;
     if scope.home.is_none() {
         scope.root = Some(store.launch_context("", None)?.project);
     }
     let layers = crate::config::Layers::load(&scope)?;
     let (host, profile, config) = crate::host::Profile::resolve(layers, host, profile)?;
+    if let Some(prior) = &prior {
+        ensure!(prior == &config, "运行配置已变化，请核对后手动 launch");
+    }
     let adapter = crate::host::adapter(&host)?;
     let program = adapter.executable()?;
     let context = store.launch_context(adapter.id(), adapter.skills_root())?;
@@ -147,6 +202,9 @@ pub fn launch(
     let (op, placement, publication) = store.write(|db, goals| {
         let current = goal(goals, id)?;
         check(actor, current, goals)?;
+        if prior.is_some() {
+            ensure!(current.request().is_none(), "已送审，等待复查");
+        }
         ensure!(
             goals.get(&current.parent).and_then(|p| p.binding.as_ref()) == parent_binding,
             "上级终端绑定已变化，请重新启动"
@@ -216,8 +274,8 @@ fn confirm(store: &mut Store, id: Id, op: &Launch, binding: Binding) -> Result<(
             return Ok(());
         }
         ensure!(store::release(db, id, &op.ticket)?, "启动操作已失效");
-        store::workspace::confirm(db, &op.ticket, (!g.done()).then_some(&binding))?;
-        if g.done() {
+        store::workspace::confirm(db, &op.ticket, (!g.done() && !g.closed).then_some(&binding))?;
+        if g.done() || g.closed {
             return Ok(());
         }
         store::workspace::record_external(db, id, &binding.address, None)?;
@@ -312,7 +370,7 @@ pub fn worker(
         address: Some(address),
     };
     actor.authorize(&g.owner, Some(g))?;
-    ensure!(!g.done(), "目标已完成");
+    g.ensure_running()?;
     if crate::host::is_console(&b.host) {
         return crate::console(store, id, actor);
     }

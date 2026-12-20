@@ -29,7 +29,7 @@ pub fn send(
     };
     let target = store.write(|db, goals| {
         let mut sources = goals.iter().filter(|(id, source)| {
-            !source.done()
+            source.running_allowed()
                 && source.session.is_some()
                 && from.is_none_or(|chosen| chosen == **id)
                 && actor.authorize(&source.owner, Some(source)).is_ok()
@@ -43,7 +43,8 @@ pub fn send(
             .context("仅可从已认领目标联系直属上级或下级")?;
         ensure!(sources.next().is_none(), "请用 --from 指定来源目标编号");
         let target = child.unwrap_or(source.parent);
-        ensure!(!goal(goals, target)?.done(), "目标已完成");
+        let recipient = goal(goals, target)?;
+        recipient.ensure_open()?;
         let message = format!("[G{id} · {} → G{target}] {text}", source.owner);
         crate::store::enqueue(db, target, Some(&message), None)?;
         Ok(target)
@@ -56,7 +57,7 @@ pub fn notify(store: &mut Store, actor: &Actor, target: Id) -> Result<()> {
     store.write(|db, goals| {
         let recipient = goal(goals, target)?;
         actor.manage(goals, recipient)?;
-        ensure!(!recipient.done(), "目标已完成");
+        recipient.ensure_open()?;
         crate::store::enqueue(db, target, None, None)?;
         Ok(())
     })?;
@@ -72,7 +73,8 @@ pub fn kick(store: &mut Store, target: Id) {
 }
 
 fn spawn(store: &mut Store, target: Id) -> Result<()> {
-    if !store.pending_messages(target)? || store.goal(target)?.binding.is_none() {
+    let g = store.goal(target)?;
+    if g.closed || g.paused() || !store.pending_messages(target)? || g.binding.is_none() {
         return Ok(());
     }
     let path = store.path()?;
@@ -105,7 +107,12 @@ pub fn run(store: &mut Store, target: Id) -> Result<()> {
     let mut delay = 1;
     while Path::new(&path).exists() {
         let recipient = store.goal(target)?;
-        if recipient.done() {
+        if recipient.paused() {
+            drop(lock);
+            kick(store, target);
+            return Ok(());
+        }
+        if recipient.done() || recipient.closed {
             store.finish_notifications(target)?;
             return Ok(());
         }
@@ -158,10 +165,16 @@ fn deliver(store: &mut Store, target: Id, binding: &Binding) -> Result<bool> {
         }
         return Ok(true);
     }
+    // Never hold this guard while waiting for idle. A pause can interrupt that wait.
+    let guard = store.operation_lock(&format!("G{target}.send"))?;
+    guard.lock_shared()?;
     let Some(batch) = store.batch(target, binding)? else {
         return Ok(true);
     };
     let mut lines = batch.lines;
+    if batch.resume {
+        lines.insert(0, format!("G{target} 已恢复。先核对当前目标、现场修改、下级状态和暂停期间的反馈，再继续有效工作。"));
+    }
     if batch.remind {
         lines.push(format!("请查看 G{target} 的工作记录，处理反馈和直属送审。"));
     }

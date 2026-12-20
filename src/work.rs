@@ -1,4 +1,5 @@
 //! Work rules and facts. No terminal processes or database handles.
+pub mod control;
 mod fact;
 mod rules;
 
@@ -7,7 +8,7 @@ pub use rules::{Actor, Change, Decision, GoalReader, validate_participation};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Id = i64;
 pub type Goals = BTreeMap<Id, Goal>;
@@ -64,6 +65,7 @@ impl From<Review> for ReviewV1 {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Phase {
+    Closed,
     Assigned,
     Active,
     InReview(Id),
@@ -100,6 +102,14 @@ pub struct Goal {
     pub check: String,
     pub parent: Id,
     pub why: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub paused_by: BTreeSet<Id>,
+    #[serde(default)]
+    pub closed: bool,
+    #[serde(default)]
+    pub replacement: Option<Id>,
+    #[serde(default)]
+    pub predecessor: Option<Id>,
     #[serde(flatten)]
     review: Review,
     pub session: Option<String>,
@@ -128,6 +138,10 @@ impl Goal {
             parent: g.parent,
             why: g.why.clone(),
             review: g.review,
+            paused_by: g.paused_by.clone(),
+            closed: g.closed,
+            replacement: g.replacement,
+            predecessor: g.predecessor,
             session: g.session.as_ref().map(|_| "已认领".into()),
             result: g.result.clone(),
             evidence: g.evidence.clone(),
@@ -148,12 +162,35 @@ impl Goal {
     }
 
     fn phase(&self) -> Phase {
+        if self.closed {
+            return Phase::Closed;
+        }
         match self.review {
             Review::Accepted => Phase::Accepted,
             Review::Pending(id) => Phase::InReview(id),
             Review::Open if self.session.is_some() => Phase::Active,
             Review::Open => Phase::Assigned,
         }
+    }
+
+    pub fn paused(&self) -> bool {
+        !self.paused_by.is_empty()
+    }
+
+    pub fn running_allowed(&self) -> bool {
+        !self.done() && !self.closed && !self.paused()
+    }
+
+    pub fn ensure_open(&self) -> Result<()> {
+        ensure!(!self.closed, "目标已关闭");
+        ensure!(!self.done(), "目标已完成");
+        Ok(())
+    }
+
+    pub fn ensure_running(&self) -> Result<()> {
+        self.ensure_open()?;
+        ensure!(!self.paused(), "目标已暂停");
+        Ok(())
     }
 
     pub fn done(&self) -> bool {
@@ -168,12 +205,27 @@ impl Goal {
     }
 
     pub fn status(&self) -> String {
-        match self.phase() {
+        let mut status = match self.phase() {
+            Phase::Closed => self
+                .replacement
+                .map_or_else(|| "已取消".into(), |id| format!("已由 G{id} 替代")),
             Phase::Assigned => "待认领".into(),
             Phase::Active => "进行中".into(),
             Phase::InReview(request) => format!("待验收 #{request}"),
             Phase::Accepted => "完成".into(),
+        };
+        if self.paused() {
+            let sources = self
+                .paused_by
+                .iter()
+                .map(|id| format!("G{id}"))
+                .collect::<Vec<_>>();
+            status.push_str(&format!(" · 已暂停（{}）", sources.join("、")));
         }
+        if let Some(old) = self.predecessor {
+            status.push_str(&format!(" · 承接 G{old}"));
+        }
+        status
     }
 
     fn parent_goal<T>(&self, read: impl FnOnce(Id) -> Result<T>) -> Result<Option<T>> {
@@ -208,6 +260,20 @@ impl Goal {
                 self.why = why;
                 self.check = check;
             }
+            Fact::Pause { source, .. } => {
+                self.paused_by.insert(source);
+            }
+            Fact::Continue { source } => {
+                self.paused_by.remove(&source);
+            }
+            Fact::Close { replacement, .. } => {
+                self.closed = true;
+                self.replacement = replacement;
+                self.review = Review::Open;
+                self.paused_by.clear();
+                self.pending.clear();
+            }
+            Fact::Inherit { predecessor } => self.predecessor = Some(predecessor),
             Fact::Launch {
                 terminal,
                 role_snapshot,

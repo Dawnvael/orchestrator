@@ -102,7 +102,7 @@ impl LaunchContext {
             .map(|r| r.content.as_str())
             .unwrap_or_default();
         let instructions = format!(
-            "# Orchestrator · G{id}\n\n你以{}身份负责 G{id}，承担者 {}，已认领。\n{role}\n\n实际项目目录：{}\n临时材料目录：{}\n{guide}\n遵守项目授权，未获授权时勿自行启动其他 Agent 或对外操作。\n\n{}",
+            "# Orchestrator · G{id}\n\n你以{}身份负责 G{id}，承担者 {}，已认领。\n{role}\n\n实际项目目录：{}\n临时材料目录：{}\n{guide}\n每次继续前先检查目标状态和用户反馈，暂停或关闭时停止推进，恢复时按当前代码重新核对计划。遵守项目授权，未获授权时勿自行启动其他 Agent 或对外操作。\n\n{}",
             op.role,
             goal.owner,
             self.project.display(),

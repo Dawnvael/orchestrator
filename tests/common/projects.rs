@@ -318,3 +318,139 @@ fn project_profile_replaces_user_entry() {
         "运行配置与宿主不匹配",
     );
 }
+
+impl Project {
+    fn global_entry(&self, args: &[&str]) -> Command {
+        let mut cmd = self.scoped("app", args);
+        cmd.env("HOME", self.path().join("fake-user"))
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR");
+        cmd
+    }
+}
+
+#[test]
+fn global_entries_are_independent_of_user_owned_pack() {
+    let p = Project::new();
+    let install = ["install", "--host", "codex,claude"];
+    let guide = "fake-user/.codex/AGENTS.md";
+    p.put(guide, "Original rules\n");
+    output(&mut p.global_entry(&["install", "--host", "codex", "--dry-run"]));
+    assert!(!p.path().join("user").exists());
+    output(&mut p.global_entry(&install));
+    output(&mut p.global_entry(&["doctor", "--host", "codex,claude"]));
+    for host in [".agents", ".claude"] {
+        for skill in ["orchestrator", "orchestrator-pack"] {
+            let root = p
+                .path()
+                .join("fake-user")
+                .join(host)
+                .join("skills")
+                .join(skill);
+            assert!(root.is_symlink() && root.join("SKILL.md").is_file());
+        }
+    }
+    let basic = p.path().join("user/packs/basic");
+    p.in_dir(
+        "app",
+        &["pack", "validate", "--user", basic.to_str().unwrap()],
+    );
+    let ctx: Value = serde_json::from_str(&p.in_dir("app", &["context"])).unwrap();
+    assert_eq!(ctx["policies"].as_array().unwrap().len(), 5);
+    assert!(p.in_dir("app", &["project", "list"]).trim().is_empty());
+    p.put("user/packs/basic/policies/decision.md", "My own choices");
+    output(&mut p.global_entry(&install));
+    assert!(p.in_dir("app", &["context"]).contains("My own choices"));
+    p.put(
+        "user/config.toml",
+        "[policies]\ndisabled=['basic/decision']",
+    );
+    assert!(!p.in_dir("app", &["context"]).contains("My own choices"));
+    p.put("user/config.toml", "");
+    let text = fs::read_to_string(p.path().join(guide)).unwrap();
+    assert_eq!(text.matches("orchestrator:begin").count(), 1);
+    p.in_dir("app", &["project", "add", "."]);
+    assert!(p.in_dir("app", &["context"]).contains("My own choices"));
+    p.put(
+        "app/.orchestrator/project.toml",
+        "[policies]\ndisabled=['basic/decision']",
+    );
+    assert!(!p.in_dir("app", &["context"]).contains("My own choices"));
+    p.put(
+        "app/.orchestrator/project.toml",
+        "[packs]\ndisabled=['basic']",
+    );
+    assert!(!p.in_dir("app", &["context"]).contains("basic/"));
+    let link = p.path().join("fake-user/.agents/skills/orchestrator");
+    fs::remove_file(&link).unwrap();
+    failure(
+        &mut p.global_entry(&["doctor", "--host", "codex"]),
+        "需要更新",
+    );
+    output(&mut p.global_entry(&["install", "--host", "codex", "--repair"]));
+    assert!(link.is_symlink());
+    output(&mut p.global_entry(&["uninstall", "--host", "codex"]));
+    assert!(!link.is_symlink());
+    assert_eq!(
+        fs::read_to_string(p.path().join(guide)).unwrap(),
+        "Original rules\n"
+    );
+    assert!(
+        p.in_dir("elsewhere", &["context"])
+            .contains("My own choices")
+    );
+    fs::remove_dir_all(&basic).unwrap();
+    output(&mut p.global_entry(&install));
+    assert!(!basic.exists());
+}
+
+#[test]
+fn install_rolls_back_on_collision_and_works_without_pack() {
+    let p = Project::new();
+    let collision = p.path().join("fake-user/.agents/skills/orchestrator-pack");
+    fs::create_dir_all(&collision).unwrap();
+    let args = ["install", "--host", "codex,claude", "--without-basic"];
+    failure(&mut p.global_entry(&args), "同名冲突");
+    assert!(!p.path().join("fake-user/.claude/CLAUDE.md").exists());
+    assert!(
+        !p.path()
+            .join("fake-user/.agents/skills/orchestrator")
+            .is_symlink()
+    );
+    fs::remove_dir(collision).unwrap();
+    output(&mut p.global_entry(&args));
+    output(&mut p.global_entry(&["install", "--host", "codex"]));
+    assert!(!p.path().join("user/packs/basic").exists());
+    p.in_dir("app", &["--as", "user", "new", "A", "work", "check"]);
+    p.in_dir("app", &["--as", "A", "claim", "1", "test"]);
+    failure(
+        p.global_entry(&args).env("ORCH_TICKET", "managed"),
+        "需要用户身份",
+    );
+}
+
+#[test]
+fn concurrent_replacements_affect_only_the_selected_project() {
+    let p = Project::new();
+    for project in ["first", "second"] {
+        p.in_dir(project, &["--as", "user", "new", "A", "root", "proof"]);
+    }
+    p.in_dir("first", &["--as", "user", "pause", "1"]);
+    assert!(!p.in_dir("second", &["tree"]).contains("已暂停"));
+    let replace = [
+        "--as", "user", "replace", "1", "B", "revised", "check", "scope",
+    ];
+    let mut a = p.scoped("first", &replace);
+    let mut b = p.scoped("first", &replace);
+    std::thread::scope(|scope| {
+        let job = scope.spawn(|| a.output().unwrap());
+        let other = b.output().unwrap();
+        assert_ne!(job.join().unwrap().status.success(), other.status.success());
+    });
+    let tree = p.in_dir("first", &["tree"]);
+    assert!(
+        tree.contains("承接 G1") && tree.contains("已由 G2 替代") && !tree.contains("G3"),
+        "{tree}"
+    );
+    assert!(!p.in_dir("second", &["tree"]).contains("G2"));
+}

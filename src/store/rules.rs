@@ -60,13 +60,13 @@ impl Store {
             }
         }
         let scope = self.scope()?;
-        if let Some(root) = scope.root.as_ref() {
+        if scope.home.is_some() {
             let layers = crate::config::Layers::load(&scope)?;
-            for id in layers
-                .user
-                .policies
-                .enabled
+            let defaults = pack::resolver::default_policies(&self.0)?;
+            for id in defaults
                 .iter()
+                .filter(|id| !layers.user.policies.disabled.contains(id))
+                .chain(&layers.user.policies.enabled)
                 .filter(|id| !layers.project.policies.disabled.contains(id))
                 .chain(&layers.project.policies.enabled)
             {
@@ -77,6 +77,9 @@ impl Store {
                 pack::validate_policy(id, &policy.content)?;
                 context.policies.push(policy);
             }
+            let Some(root) = scope.root.as_ref() else {
+                return Ok(context);
+            };
             for id in &layers.user.lints.enabled {
                 let (_, plain) = pack::resolver::split(id)?;
                 let reference = format!("user:{plain}");

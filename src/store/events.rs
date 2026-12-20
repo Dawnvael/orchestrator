@@ -38,7 +38,8 @@ impl GoalReader for rusqlite::Transaction<'_> {
     fn has_open_children(&self, parent: Id) -> Result<bool> {
         Ok(self.query_row(
             "SELECT EXISTS(SELECT 1 FROM goal_view_v1
-             WHERE json_extract(state,'$.parent')=? AND json_extract(state,'$.done')=0)",
+             WHERE json_extract(state,'$.parent')=? AND json_extract(state,'$.done')=0
+             AND coalesce(json_extract(state,'$.closed'),0)=0)",
             [parent],
             |row| row.get(0),
         )?)
@@ -98,7 +99,7 @@ pub(super) fn load(db: &Connection) -> Result<Goals> {
 }
 
 // Serde's external enum tag is the historical events.action column.
-fn append_to(
+pub(super) fn append_to(
     db: &Connection,
     actor: &str,
     id: Id,

@@ -1,11 +1,10 @@
 use super::resolver;
+use crate::changes::Changes;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Transaction};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::Write,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
 };
 
@@ -45,62 +44,7 @@ pub fn project_root(db: &Connection, host: &str) -> Result<Option<PathBuf>> {
         .map(|(_, path)| path))
 }
 
-enum Undo {
-    Unlink(PathBuf, PathBuf),
-    Restore(PathBuf, PathBuf),
-    Config(PathBuf, Vec<u8>, Option<Vec<u8>>),
-}
-
-#[derive(Default)]
-struct Changes(Vec<Undo>);
-
-impl Drop for Changes {
-    fn drop(&mut self) {
-        for change in self.0.drain(..).rev() {
-            let result = match change {
-                Undo::Unlink(path, source) if fs::read_link(&path).ok() == Some(source.clone()) => {
-                    fs::remove_file(path)
-                }
-                Undo::Restore(path, source) => symlink(source, path),
-                Undo::Config(path, written, old)
-                    if fs::read(&path).ok().as_ref() == Some(&written) =>
-                {
-                    match old {
-                        Some(bytes) => fs::write(path, bytes),
-                        None => fs::remove_file(path),
-                    }
-                }
-                _ => continue,
-            };
-            if let Err(error) = result {
-                eprintln!("恢复安装现场失败：{error}");
-            }
-        }
-    }
-}
-
 impl Changes {
-    fn config(&mut self, path: PathBuf, bytes: Vec<u8>, old: Option<Vec<u8>>) -> Result<()> {
-        let temp = path.with_extension(format!("orch-{}.tmp", std::process::id()));
-        let mut file = fs::File::create_new(&temp)?;
-        let mut write = || -> Result<()> {
-            file.write_all(&bytes)?;
-            if old.is_some() {
-                ensure!(fs::read(&path).ok() == old, "配置已变化，请重试");
-                fs::set_permissions(&temp, fs::metadata(&path)?.permissions())?;
-                fs::rename(&temp, &path)?;
-            } else {
-                fs::hard_link(&temp, &path)?;
-            }
-            Ok(())
-        };
-        let result = write();
-        let _ = fs::remove_file(temp);
-        result?;
-        self.0.push(Undo::Config(path, bytes, old));
-        Ok(())
-    }
-
     fn apply(&mut self, db: &Connection) -> Result<()> {
         let hosts = registered(db)?;
         if hosts.is_empty() {
@@ -148,8 +92,7 @@ impl Changes {
                 continue;
             }
             if matches {
-                fs::remove_file(path)?;
-                self.0.push(Undo::Restore(path.clone(), source.clone()));
+                self.unlink(path, source)?;
             }
             db.execute(
                 "DELETE FROM managed_skills WHERE destination=?",
@@ -162,9 +105,8 @@ impl Changes {
                 "Skill 同名冲突，已有文件或链接 {}",
                 path.display()
             );
-            symlink(&source, &path)
+            self.link(path.clone(), source.clone())
                 .with_context(|| format!("安装 Skill 失败 {}", path.display()))?;
-            self.0.push(Undo::Unlink(path.clone(), source.clone()));
             db.execute(
                 "INSERT INTO managed_skills VALUES(?,?,?)",
                 (path.to_str(), source.to_str(), name),
@@ -178,7 +120,7 @@ pub(super) fn sync(tx: Transaction<'_>) -> Result<()> {
     let mut changes = Changes::default();
     changes.apply(&tx)?;
     tx.commit()?;
-    changes.0.clear();
+    changes.commit();
     Ok(())
 }
 
@@ -223,7 +165,7 @@ pub fn migrate(tx: Transaction<'_>, root: &Path, legacy: &Path) -> Result<()> {
     }
     changes.apply(&tx)?;
     tx.commit()?;
-    changes.0.clear();
+    changes.commit();
     Ok(())
 }
 
@@ -259,7 +201,7 @@ pub fn init(db: &mut Connection, hosts: &[String]) -> Result<()> {
     }
     changes.apply(&tx)?;
     tx.commit()?;
-    changes.0.clear();
+    changes.commit();
     println!("已初始化 {}", root.display());
     Ok(())
 }

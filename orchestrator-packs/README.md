@@ -1,6 +1,6 @@
 # Orchestrator 本地资源包
 
-本目录可独立复制、维护和分发。每个子目录是一份包。[basic](basic/pack.toml) 提供工程师、调研员以及功能开发、缺陷修复、调研方法和可选的验证规则与样本目录保护。
+本目录可独立复制、维护和分发。每个子目录是一份包。[basic](basic/pack.toml) 提供工程师、调研员、开发与协作方法、默认行为规则和可选的样本目录保护。系统入口随程序升级，用户可以独立改写自己的工作方式。
 
 ```toml
 [pack]
@@ -14,7 +14,7 @@ description = "个人工作方法"
 
 ## 共享与项目定制
 
-系统自动发现 `~/.orchestrator/packs/` 和 `<项目>/.orchestrator/packs/` 下含 `pack.toml` 的直接子目录。外部目录可按需要登记到用户或项目。下面示例从本仓库根目录登记共享包，再初始化当前项目。
+系统自动发现 `~/.orchestrator/packs/` 和 `<项目>/.orchestrator/packs/` 下含 `pack.toml` 的直接子目录。默认安装复制的 basic 可直接编辑。只有尚无同名用户包时，才需要按下面的例子登记外部来源。
 
 ```sh
 orch --as user pack add --user ./orchestrator-packs/basic
@@ -39,6 +39,17 @@ Skill 会把整个 `skills/<名称>/` 链接到已初始化宿主。用户包变
 
 ## 添加项目规则
 
+用户包可在 `pack.toml` 的 `[pack]` 中声明 `default_policies = ["decision", "verification"]`。每项对应本包的一个 Policy 文件。省略或使用空数组即可取消包默认项。项目级清单只提供资源，按项目启用规则请用项目配置。删除被引用的 Policy 前先移除清单中的对应项。
+
+例如希望某项目沿用 basic 的验证规范，自行决定如何提出建议，可在该项目 `.orchestrator/project.toml` 中加入以下配置。
+
+```toml
+[policies]
+disabled = ["basic/decision"]
+```
+
+清单默认规则只适用于 Policy。Lint 单独启用，用户层限制绑定用户定义，项目可追加限制。
+
 在包内使用 `policies/<名称>.md` 编写有正文的行为规则，支持 Markdown 摘要和章节查询。用 `lints/<名称>.toml` 声明受保护目录。
 
 ```toml
@@ -47,6 +58,36 @@ deny_write = ["tests/fixtures"]
 ```
 
 路径相对于启用规则的项目根目录。TOML 配置按当前定义加载，CLI 显式启用时固定项目快照，具体适用范围见[项目规则与目录保护](../README.md#项目规则与目录保护)。
+
+## 规则来源与排查
+
+以 `basic/decision` 为例。先区分「是否启用」和「读哪个文件」。已登记项目按以下顺序确定生效项，配置中的排除按完整引用匹配。
+
+1. 从启用的用户包收集 `default_policies`。用户 `config.toml` 的 `policies.disabled` 排除其中的默认项，再加入用户 `policies.enabled`。
+2. 在项目 `.orchestrator/project.toml` 中用 `policies.disabled` 排除上一步的项，再加入项目 `policies.enabled`。同一层显式启用优先。
+3. 同一引用有项目 CLI 固定快照时使用快照。其余引用读取当前定义，未指定来源时项目同名文件优先。项目可以只覆盖 `policies/decision.md`，沿用用户包的启用选择。
+
+在目标项目目录依次查询。以下命令均为只读查询。
+
+```sh
+orch pack list
+orch policy explain basic/decision
+orch policy show basic/decision
+orch context
+```
+
+例如，先在项目固定用户版 `basic/decision`，随后增加同名项目文件。下表假设该用户包保持启用，项目未额外显式启用此规则。
+
+| 项目状态 | `policy explain` 和 `policy show` 对应的定义 | `context` 中的正文 |
+| --- | --- | --- |
+| 已增加项目文件，仍有固定快照 | 项目文件 | 固定时的用户版 |
+| 移除固定快照 | 项目文件 | 项目版，沿用用户包的默认启用项 |
+| 再用项目配置排除这条默认项 | 项目文件 | 该规则不再列出 |
+
+- **文件改了，结果没变。** `explain` 显示候选来源，`show` 显示当前定义，`context` 显示实际生效正文。若发现旧快照，按授权重新固定，或移除快照后跟随当前定义。
+- **执行 disable 后仍然生效。** `orch --as user policy disable basic/decision` 仅移除已存在的固定快照。若希望只在当前项目排除默认建议，使用上节的项目配置，并核对项目是否又显式启用同一项。
+- **找不到 basic。** 在有权的本地会话用 `orch pack list --user` 核对用户来源，再检查两层 `packs.disabled`。如果首次安装跳过了模板，可将所需版本复制到用户 `packs/` 下，或[登记外部目录](#共享与项目定制)。已有同名来源时先确认希望维护的版本。
+- **希望调整长期偏好。** 用户可以直接说「以后给建议时只说推荐方案和主要风险，仅限当前项目」。维护入口根据授权修改项目 Policy，随后用上面的命令核对实际选择。单次要求如「这次简短一点」只影响当前答复。
 
 ## 编写可按节点读取的工作方法
 

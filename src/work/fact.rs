@@ -19,6 +19,20 @@ pub enum Fact {
         why: String,
         check: String,
     },
+    Pause {
+        source: Id,
+        reason: Option<String>,
+    },
+    Continue {
+        source: Id,
+    },
+    Close {
+        reason: String,
+        replacement: Option<Id>,
+    },
+    Inherit {
+        predecessor: Id,
+    },
     Claim(Session),
     Resume(Session),
     Launch {
@@ -103,6 +117,10 @@ impl Fact {
                 }
                 Ok(())
             }
+            Self::Pause { .. }
+            | Self::Continue { .. }
+            | Self::Close { .. }
+            | Self::Inherit { .. } => anyhow::bail!("控制操作需统一处理目标树"),
             Self::Launch { .. } => anyhow::bail!("启动需通过终端协调"),
         }
     }

@@ -12,3 +12,9 @@ pub struct Binding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
 }
+
+impl Binding {
+    pub fn identity(&self) -> (&str, &str, i64) {
+        (&self.core, &self.address, self.created_ms)
+    }
+}

@@ -2,6 +2,7 @@
 use crate::work::*;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+mod control;
 mod events;
 pub(crate) use events::append;
 use events::load;

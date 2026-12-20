@@ -180,7 +180,8 @@ fn allows_user_catalog(command: &Command) -> bool {
     };
     matches!(
         command,
-        Command::Policy { action: Browse(_) }
+        Command::Context
+            | Command::Policy { action: Browse(_) }
             | Command::Lint {
                 action: Manage(Browse(_))
             }

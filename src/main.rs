@@ -1,9 +1,12 @@
 mod binding;
+mod changes;
 mod config;
 mod context;
+mod control;
 mod delivery;
 mod herdr;
 mod host;
+mod install;
 mod lint;
 mod live;
 use live::tree;
@@ -51,6 +54,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// 安装或更新用户级 Agent 入口，首次可附带 basic
+    Install(install::Options),
+    /// 核对全局 Skill、链接及宿主指引
+    Doctor(install::Hosts),
+    /// 解除指定宿主的全局入口，保留用户资产
+    Uninstall(install::Hosts),
     Project {
         #[command(subcommand)]
         action: project::Action,
@@ -180,6 +189,28 @@ enum Command {
         session: String,
         #[arg(long)]
         role: Option<String>,
+    },
+    /// 暂停目标及其未结束的下级，尝试中断工作中的终端
+    Pause {
+        target: Id,
+        #[arg(value_parser=nonempty)]
+        reason: Option<String>,
+    },
+    /// 解除该目标发出的暂停，保留其他暂停来源
+    Continue {
+        target: Id,
+        #[arg(long)]
+        owner_only: bool,
+    },
+    /// 取消目标及其未结束的下级，保留已有成果
+    Close { target: Id, reason: String },
+    /// 关闭旧根目标，建立承接其成果的新根目标
+    Replace {
+        target: Id,
+        owner: String,
+        title: String,
+        check: String,
+        reason: String,
     },
     /// 手动会话恢复
     Resume { target: Id, session: String },
@@ -532,6 +563,21 @@ fn main() -> Result<()> {
         return host::show(action);
     }
     let actor_name = cli.actor.or_else(|| env::var("ORCH_ACTOR").ok());
+    if matches!(
+        cli.command,
+        Command::Install(_) | Command::Uninstall(_) | Command::Doctor(_)
+    ) {
+        ensure!(
+            cli.project.is_none() && cli.db.is_none(),
+            "全局安装使用 ORCH_HOME"
+        );
+        ensure!(
+            env::var_os("ORCH_TICKET").is_none()
+                && actor_name.as_deref().is_none_or(|a| a == "user"),
+            "需要用户身份"
+        );
+        return install::run(cli.command);
+    }
     if project::global(&cli.command, actor_name.as_deref(), cli.db.as_deref())? {
         return Ok(());
     }
@@ -614,7 +660,34 @@ fn main() -> Result<()> {
         other => other,
     };
     let actor = actor.context("需要 --as user 或 --as 承担者")?;
+    use work::control::Control;
     match command {
+        Command::Pause { target, reason } => {
+            show_control(&mut store, &actor, target, Control::Pause { reason })
+        }
+        Command::Continue { target, owner_only } => {
+            show_control(&mut store, &actor, target, Control::Continue { owner_only })
+        }
+        Command::Close { target, reason } => {
+            show_control(&mut store, &actor, target, Control::Close { reason })
+        }
+        Command::Replace {
+            target,
+            owner,
+            title,
+            check,
+            reason,
+        } => show_control(
+            &mut store,
+            &actor,
+            target,
+            Control::Replace {
+                owner,
+                title,
+                check,
+                reason,
+            },
+        ),
         Command::Launch {
             target,
             host,
@@ -651,4 +724,21 @@ fn main() -> Result<()> {
         Command::Notify { target } => delivery::notify(&mut store, &actor, target),
         other => mutate(&mut store, &actor, other),
     }
+}
+
+fn show_control(
+    store: &mut Store,
+    actor: &Actor,
+    target: Id,
+    action: work::control::Control,
+) -> Result<()> {
+    let report = control::apply(store, actor, target, action)?;
+    println!("G{target} · {}", report.status);
+    if let Some(id) = report.successor {
+        println!("新目标 G{id} · 待认领");
+    }
+    for (id, message) in report.terminals {
+        println!("G{id} · {message}");
+    }
+    Ok(())
 }

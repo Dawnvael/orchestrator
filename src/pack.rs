@@ -32,6 +32,8 @@ struct Metadata {
     schema: u32,
     #[serde(default)]
     description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    default_policies: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -74,6 +76,9 @@ fn read(path: &Path) -> Result<String> {
 fn manifest(path: &Path) -> Result<Metadata> {
     let meta = toml::from_str::<Manifest>(&read(&path.join("pack.toml"))?)?.pack;
     valid(&meta.name)?;
+    for name in &meta.default_policies {
+        valid(name)?;
+    }
     ensure!(
         meta.schema == 1 && !meta.version.trim().is_empty(),
         "需要 schema = 1 和有效版本"
@@ -142,6 +147,14 @@ fn load_kind(path: &Path, selected: Option<&str>) -> Result<Catalog> {
         }
     }
 
+    if selected.is_none() {
+        for name in &meta.default_policies {
+            ensure!(
+                entries.contains_key(&format!("policy/{name}")),
+                "默认 Policy 不存在 {name}"
+            );
+        }
+    }
     Ok(Catalog {
         meta,
         entries,

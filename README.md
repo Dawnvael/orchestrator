@@ -4,11 +4,28 @@
 
 **本地 CLI 和 MCP 服务** 用 SQLite 保存目标、委托、反馈与验收，借助 herdr-core 运行独立终端。用户可以从目标树进入工作现场，Owner 根据反馈继续推进。[系统设计 PRD](docs/orchestrator-prd.md) 定义完整产品。
 
-## 使用时需要了解什么
+## 通过 Agent 使用
 
 用户把原始目标交给当前对话的 Agent，由它认领并负责交付。Owner 可以自己完成，也可以把可独立验收的结果委托给直属 Agent。子目标由直接上级复查，根目标由用户验收。Orchestrator 负责记录、启动和投递，目标由对应 Owner 解释和推进。
 
-| 用户要判断的事 | 从哪里看 |
+显式调用 `$orchestrator` 时，Agent 直接按意图操作。自动发现 Skill 时，Agent 优先匹配已有工作，简单需求直接处理。值得长期追踪的新工作先给出建议目标和验收条件，收到确认后再建立。
+
+### 一次修复如何变成长期经验
+
+下面演示安装 [basic](orchestrator-packs/basic/pack.toml) 后的一次对话。用户可以直接说出需求。命令和编号供 Agent 操作及排查时使用。
+
+| 用户原话 | Agent 如何处理 |
+| --- | --- |
+| 「登录超时后一直转圈，帮我查明原因并修复。」 | 查找相关工作和规则。根据当前信息建议复现条件、修复范围和验证方式，依据用户决定建立或继续目标。 |
+| 「这次也测一下断网重连。」 | 判断新增条件对当前交付的影响，核对是否需要变更范围。临时要求留在本次工作。 |
+| 「这次修复验收通过。以后这类问题都要测断网重连，先给我建议。」 | 核对当前送审请求并代办验收。再进入维护入口，检查已有方法和历史证据，给出调整建议，等待用户决定长期变更。 |
+| 「只加到这个项目的缺陷修复方法里。」 | 检查已有项目覆盖，按授权修改并校验，说明该项目实际选用的版本和适用范围。 |
+
+[系统入口与可编辑经验](docs/orchestrator-prd.md#两个全局入口与可编辑经验)说明哪些做法可以调整。当前版本的根目标操作依赖有权的本地会话，契约改版仍在设计中。手动演练见[手动协作](#手动协作)。
+
+### Agent 查询入口
+
+| 用户要判断的事 | Agent 从哪里看 |
 | --- | --- |
 | 这类工作通常怎么做 | `playbook list` 发现建议流程，`outline` 看步骤和引用。Owner 可组合、跳过或另选做法 |
 | 谁负责、能用什么 | `role show` 查看职责，`skill show` 查看技能说明。实际调用由宿主提供 |
@@ -16,7 +33,7 @@
 | 当前用的哪一版 | `playbook explain` 查看此刻的解析结果，MCP `get_goal_resources` 查看选用时的原文 |
 | 工作做到哪里 | `status` 查看当前项目，`show` 核对交付和证据，`live` 另查终端及宿主报告 |
 
-Agent 各自保有会话上下文。接手时以当前代码、配置和实际运行结果判断现状，用项目工作记录核对历史。宿主保存的对话可供参考，缺少信息时重新核实和推理，必要时由用户另立目标。用户可以将实践经验直接写入方法、规则或限制。[设计决定](docs/orchestrator-prd.md#1-已经作出的取舍)
+Agent 各自保有会话上下文。接手时以当前代码、配置和实际运行结果判断现状，用项目工作记录核对历史。宿主保存的对话可供参考，缺少信息时重新核实和推理，必要时由用户另立目标。用户可以要求 Agent 将经验整理为候选修改，决定范围后再写入相应资源。[设计决定](docs/orchestrator-prd.md#1-已经作出的取舍)
 
 ## 立即试用
 
@@ -30,6 +47,23 @@ orch -h
 ```
 
 生成的 `target/release/orch` 内嵌 SQLite。可单独运行，也可以导入[独立基础包](orchestrator-packs/README.md)。终端功能需要本机 `hc`，模型运行需要对应宿主。
+
+### 全局安装与升级
+
+可以直接让 Agent 阅读[安装指引](docs/install-for-agents.md)办理安装。以下命令假定 `orch` 已在 PATH 中。
+
+```sh
+orch install --dry-run
+orch install
+orch doctor
+```
+
+默认检测 PATH 中的 Codex 和 Claude Code，也可指定 `--host codex,claude`。安装程序将两个内置入口写入用户工作目录的 `skills/`，链接到 Codex 的 `~/.agents/skills/` 和 Claude Code 的 `~/.claude/skills/`。全局指引只维护 `~/.codex/AGENTS.md` 与 `~/.claude/CLAUDE.md` 中带 orchestrator 标记的区块。支持自定义 CODEX_HOME 和 CLAUDE_CONFIG_DIR。重开会话后通过自然语言使用。
+
+- 「这次先复现再修」由 [orchestrator](skills/orchestrator/SKILL.md) 消费当前经验。「以后修复都先复现」触发 [orchestrator-pack](skills/orchestrator-pack/SKILL.md) 维护长期经验。
+- 首次安装默认复制一份可编辑的 [basic](orchestrator-packs/basic/pack.toml)，可用 `--without-basic` 跳过并记住选择。已有同名用户包优先。首次提供模板后，用户删除或修改的内容在升级时保留。
+- 升级程序后重跑 `orch install`。仅修复系统入口用 `orch install --repair`。遇到本地改动或同名冲突时检查报告的路径。`orch uninstall --host codex` 解除该宿主的托管链接和指引，共享源文件及用户工作库保留。
+- `orch doctor` 核对全局文件、链接和指引。实际模型触发和项目 MCP 连接需在宿主中验证。项目外的 `orch context` 仅返回用户行为规则，项目路径限制在登记后解析。
 
 ### 用户工作库与项目选择
 
@@ -59,10 +93,11 @@ orch status
 
 ### 项目初始化与原生 Skill
 
-用户级 basic 只需登记一次。下例在本仓库根目录执行。其他项目已共享该包，可从 `init` 开始。
+全局安装已提供 basic 时，直接从 `init` 开始。也可以选择在本仓库登记外部来源，替代首次安装时的模板。
 
 ```sh
-orch --as user pack add --user ./orchestrator-packs/basic
+# 可选，仅在尚无同名用户包时执行
+# orch --as user pack add --user ./orchestrator-packs/basic
 orch init --host codex,claude
 orch pack list
 orch role list
@@ -77,7 +112,7 @@ orch playbook node basic/bug-fix 复现
 | Codex | `.codex/config.toml` | `.agents/skills/` |
 | Claude Code | `.mcp.json` | `.claude/skills/` |
 
-项目根目录的宿主配置包含本机路径及项目编号。迁移到另一台机器时，在目标机器登记项目并核对配置。新开会话时按宿主提示确认项目信任和服务启用。Skill 目录通过软链接关联整个 `skills/<名称>/`，脚本和参考资料随目录一起提供。宿主负责发现及执行。基础包还提供可按项目启用的 Policy 和 Lint 示例。
+项目根目录的宿主配置包含本机路径及项目编号。迁移到另一台机器时，在目标机器登记项目并核对配置。新开会话时按宿主提示确认项目信任和服务启用。Skill 目录通过软链接关联整个 `skills/<名称>/`，脚本和参考资料随目录一起提供。宿主负责发现及执行。用户级 basic 通过清单默认启用五条 Policy，样本目录保护 Lint 需单独启用。
 
 - `orch pack add ./my-pack` 登记目录、校验文档并启用。独立 CLI 可直接执行，已指定身份时由 user 管理。托管 Agent 无权修改登记。
 - Role、Playbook 编辑后下次查询直接读取文件，MCP 按需在内存缓存解析结果。已认领角色和已选方法的原文保存在工作记录中，恢复时可用 `get_goal_resources` 读取。
@@ -182,20 +217,20 @@ Codex 的 `access` 支持 `read-only` 和 `workspace-write`。专属目录模式
 
 ### 项目规则与目录保护
 
-以下片段适合放入项目的 `.orchestrator/project.toml`，示例 Lint 要求该项目存在 `tests/fixtures`。放入用户配置的 Lint 会应用到每个项目，需确保各项目都具备相应目录。`packs.disabled` 隐藏指定用户包，项目同名定义仍可用。`policies.enabled` 按当前有效资源解析，项目可用 `policies.disabled` 排除用户默认项。两层 `lints.enabled` 叠加，用户层限制固定从用户包解析，适用于每个项目的根目录。配置文件启用项在读取上下文时解析，CLI 明确固定的同引用 Policy 快照优先。`policy disable`、`lint disable` 只移除 CLI 固定的快照。若同一规则还由 TOML 启用，需在相应配置中调整，再用 `orch context` 核对。
+以下片段适合放入项目的 `.orchestrator/project.toml`，示例 Lint 要求该项目存在 `tests/fixtures`。放入用户配置的 Lint 会应用到每个项目，需确保各项目都具备相应目录。`packs.disabled` 隐藏指定用户包，项目同名定义仍可用。`policies.enabled` 按当前有效资源解析，项目可用 `policies.disabled` 排除用户默认项。两层 `lints.enabled` 叠加，用户层限制固定从用户包解析，适用于每个项目的根目录。配置文件启用项在读取上下文时解析，CLI 明确固定的同引用 Policy 快照优先。`policy disable`、`lint disable` 只移除 CLI 固定的快照。若规则还来自包清单或用户、项目配置，按[规则来源与排查](orchestrator-packs/README.md#规则来源与排查)调整，再用 `orch context` 核对。
 
 ```toml
 [packs]
 disabled = ["optional"]
 
 [policies]
-enabled = ["basic/verification"]
+disabled = ["basic/decision"]
 
 [lints]
 enabled = ["basic/fixtures"]
 ```
 
-导入 basic 后，用 `list` 查看候选，`show` 查看磁盘上的当前定义。只有以 user 身份执行 `enable` 才会在本项目固定规则快照。编辑源文件后再次执行 `enable` 更新快照。可以用 `active` 核对已启用的原文，用 `orch context` 或 MCP `get_context` 查两类配置及版本。停止使用时执行 `orch --as user policy disable basic/verification` 或相应的 `lint disable`，停用、移除包前须先停用关联的项目规则。
+导入 basic 后，用 `list` 查看候选，`show` 查看磁盘上的当前定义。只有以 user 身份执行 `enable` 才会在本项目固定规则快照。编辑源文件后再次执行 `enable` 更新快照。可以用 `active` 核对已启用的原文，用 `orch context` 或 MCP `get_context` 查两类配置及版本。移除固定快照时执行 `orch --as user policy disable basic/verification` 或相应的 `lint disable`。移除后可能重新读到默认规则。停用或移除包前，核对固定快照和配置对该包的引用。
 
 ```sh
 orch policy list
@@ -252,6 +287,7 @@ A 可以通过 `claim_goal` 认领，传入会话说明 `session` 和可选 `rol
 | `list_hosts`、`get_workspace` | 查询适配器能力、本人目标的工作区与历次运行 |
 | `create_goal`、`delegate` 的 `slug`，`launch_agent` 的 `profile` | 可选工作短名称和项目运行配置 |
 | `create_goal`、`claim_goal`、`resume` | 用户指定目标、承担者认领和恢复 |
+| `pause_goal`、`continue_goal`、`close_goal`、`replace_goal` | 用户控制工作，指定 `target`。继续时可传 `owner_only`，关闭需 `reason`，替代另需 `owner`、`title`、`check` |
 | `use_playbook`、`stop_playbook`、`update_plan` | 选用方法、记录计划 |
 | `delegate`、`launch_agent`、`send_message` | 委托、启动或恢复终端、上下级通信 |
 | `feedback`、`reply` | 用户反馈并提醒负责人，负责人答复。验收通过时关闭剩余待答复项，历史保留原文 |
@@ -273,6 +309,7 @@ orch --as A stop 1 basic/investigation '格式已核实'
 
 | 变化 | 负责的代码 | 核心约束 |
 | --- | --- | --- |
+| 全局入口 | [安装与诊断](src/install.rs)、[文件变更与回滚](src/changes.rs) | 分发系统 Skill、维护宿主指引及链接，首次按选择提供用户模板。项目 MCP 和包内 Skill 由项目初始化管理 |
 | 项目与存储 | [项目选择](src/project.rs)、[数据库隔离](src/store/scoped.rs) | 每个连接绑定一个作用域，跨项目总览由用户入口汇总 |
 | 资源优先级 | [解析器](src/pack/resolver.rs)、[方法编辑](src/pack/edit.rs) | 查询按资源选来源，定制和提升由用户显式发起 |
 | 运行配置 | [配置层](src/config.rs)、[宿主选择](src/host.rs) | 合并默认偏好，核对指定宿主、模型和权限能力 |
@@ -373,9 +410,27 @@ orch --as user accept 1 13 '已复核操作步骤'
 - **延迟投递**。消息和提醒先存入 SQLite。按需启动的后台进程等待托管或已绑定的模型终端报告 `idle`，发送时再次检查空闲条件。忙碌、等待授权或状态未知时保留消息。终端退出后，重新 `launch` 或 `bind` 会继续投递。练习用的 console 只接收 `show`。队列清空后进程退出。发送回执丢失时可能重复提醒，实际答复和验收以工作记录为准。
 - **恢复与隔离**。`tree` 和 `show` 只读工作库。`live` 另查当前 hc 实例。启动时先写入带唯一标识的终端关联，工作进程核实已提交的绑定后认领或恢复。原终端在线时拒绝重复启动。退出后重新 `launch` 会创建新会话，沿用角色并读取工作记录。切换 hc 实例时需先恢复原实例配置。
 
+### 暂停、继续和更换目标
+
+可以直接说「前端先停一下」「按刚才讨论的方案继续」。如当前 Agent 正忙，用户可以从同一项目的另一个终端直接操作。先用 `orch live` 确认编号。下表各行是独立示例。
+
+| 用户命令 | 效果 |
+| --- | --- |
+| `orch --as user pause 1 '我要调整数据结构'` | 暂停 G1 和未结束的下级。重复执行可重试中断并核对结果 |
+| `orch --as user continue 1` | 解除 G1 发出的暂停，保留其他来源的暂停 |
+| `orch --as user continue 1 --owner-only` | 仅恢复负责人，原下级按直属分支保持暂停。核对现场后对各分支分别 continue |
+| `orch --as user close 2 '撤销邀请链接需求'` | 用户撤销 G2 及其未完成下级的交付要求，保留文件和已验收的结果 |
+| `orch --as user replace 1 A '单组织管理' '每人最多属于一个组织' '取消多组织模式'` | 关闭原根目标及其未完成的下级，建立由 A 承接的新根目标。核对回执后按新编号认领 |
+
+**暂停回执。** 系统先冻结相关目标的工作操作、启动和消息投递，再向核实为 working 的 Herdr 终端请求中断。暂停期间仍可查阅现场、与用户讨论及记录反馈。终端会话、文件和待验收请求保留。逐项查看回执中的手动会话、共享终端、在途投递和中断未确认项。独立后台命令的执行结果需另外核实。
+
+**恢复现场。** 在线的模型会话在空闲时接收提醒。已退出的托管会话在原配置匹配时重新启动，待验收目标保留原请求。手动会话可直接继续，换窗口用 `resume`，外部终端退出后重新 `bind`。原 Herdr 实例不可用或配置变化时，核实现场后手动恢复。用户修改过代码时先让负责人检查实际版本和反馈。
+
+**多轮验收。** 同一轮提出的局部修正由负责人逐项核对、统一送审。明确要求返工时对有效请求执行 `reject`。若原交付要求已被取代，Agent 先说明新目标、检查方式、可复用成果和取消范围，用户确认后执行 `replace`。可从新旧目标双向查找承接关系，回执丢失时先查 `show`。核实旧现场已停止后再推进新目标。
+
 ### 手动协作
 
-下面的例子从已导入 basic 且尚未创建目标的项目开始。各会话在同一个已登记项目内执行命令，或用 `--project` 选择同一项目。`G1` 表示目标 1，`#7` 表示事件 7，命令只填数字，以实际输出为准。
+下例用于逐步核对用户身份与承担者身份的权限及命令。正常使用时，用户在对话中表达决定，Agent 在有权会话内执行相应操作。演练从已有 basic 且尚未创建目标的项目开始。各会话在同一个已登记项目内执行命令，或用 `--project` 选择同一项目。`G1` 表示目标 1，`#7` 表示事件 7，命令只填数字，以实际输出为准。
 
 **用户** 指定当前对话的 Agent 为 A，交给它一件只读调研工作。
 
@@ -403,7 +458,7 @@ orch --as user feedback 2 '也请核对非空库的编号提示'
 
 ### 试用边界
 
-每个项目独立维护目标树，所有直属子目标均须通过，每个目标使用一条文本验收约定。用户和未指定身份的本地查询保留完整视图。显式 Agent 身份可看自身目标与直属子目标交付摘要。复查时，`show`、`tree` 和 MCP 的 `get_goal`、`get_tree` 会提示待答用户反馈数量（`pending_feedback_count`）。直属上级仅能看到数量，可据此决定是否先联系负责人。验收通过会关闭剩余待答项。反馈正文、工作历史、原文快照、消息和终端访问限本人及用户。托管会话另核验绑定凭据。身份由可信本机会话提供，所有能直接访问工作库的人仍可读取数据库。工作目录默认共享，写入分工及证据复查由使用者负责。契约改版和换人仍在设计范围内。
+每个项目独立维护目标树，仍需交付的直属子目标均须通过，每个目标使用一条文本验收约定。用户和未指定身份的本地查询保留完整视图。显式 Agent 身份可看自身目标与直属子目标交付摘要。复查时，`show`、`tree` 和 MCP 的 `get_goal`、`get_tree` 会提示待答用户反馈数量（`pending_feedback_count`）。直属上级仅能看到数量，可据此决定是否先联系负责人。验收通过会关闭剩余待答项。反馈正文、工作历史、原文快照、消息和终端访问限本人及用户。托管会话另核验绑定凭据。身份由可信本机会话提供，所有能直接访问工作库的人仍可读取数据库。工作目录默认共享，写入分工及证据复查由使用者负责。契约改版和换人仍在设计范围内。
 
 ## 验证
 
@@ -419,6 +474,8 @@ cargo test --release --locked -- --include-ignored
 
 | 你要解决的问题 | 先读 | 再看 |
 | --- | --- | --- |
+| 安装、升级或诊断全局入口 | [Agent 安装指引](docs/install-for-agents.md) | [全局安装状态](docs/data-model.md#全局安装状态与用户资产) |
+| 决定一条新要求放在哪里 | [入口与经验的分工](docs/design-notes.md#为什么分开日常工作和经验维护) | [规则来源与排查](orchestrator-packs/README.md#规则来源与排查) |
 | 从旧库切换到用户工作库 | [旧项目迁移](#旧项目迁移) | [当前存储结构](docs/data-model.md#当前存储结构) |
 | 定制项目方法并跨项目复用 | [Pack 逐资源覆盖](#pack-逐资源覆盖) | [资源包编写说明](orchestrator-packs/README.md) |
 | 第一次了解系统 | [整体关系](docs/orchestrator-prd.md#整体关系) | [不变量](docs/orchestrator-prd.md#3-不变量)与[模块权限](docs/orchestrator-prd.md#6-模块) |

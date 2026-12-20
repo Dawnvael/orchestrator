@@ -152,6 +152,26 @@ fn discover(all: &mut Sources, level: &'static str, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Installation also respects disabled and externally registered user packs.
+pub fn user_pack_exists(home: &Path, name: &str) -> Result<bool> {
+    let path = home.join("orchestrator.sqlite3");
+    if path.try_exists()? {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if db.table_exists(None, "scoped_packs")?
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM scoped_packs WHERE project_id=0 AND name=?1)",
+                [name],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(true);
+        }
+    }
+    let mut found = Sources::new();
+    discover(&mut found, USER, &home.join("packs"))?;
+    Ok(found.contains_key(&(USER, name.to_owned())))
+}
+
 pub fn sources(db: &Connection) -> Result<Vec<Source>> {
     let selection = scope(db)?;
     let mut all = Sources::new();
@@ -194,6 +214,30 @@ pub fn sources(db: &Connection) -> Result<Vec<Source>> {
     let mut ordered: Vec<_> = all.into_values().collect();
     ordered.sort_by_key(|source| source.scope == USER);
     Ok(ordered)
+}
+
+/// Only the user's enabled packs can supply defaults. Resolve their contents
+/// through the ordinary layered namespace so a project can replace one file.
+pub fn default_policies(db: &Connection) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for source in sources(db)?
+        .into_iter()
+        .filter(|s| s.enabled && s.scope == USER)
+    {
+        if !source.path.try_exists()? {
+            continue;
+        }
+        let meta = manifest(&source.path)?;
+        ensure!(
+            meta.name == source.name,
+            "包名已变化 {}",
+            source.path.display()
+        );
+        for name in meta.default_policies {
+            ids.push(format!("{}/{name}", source.name));
+        }
+    }
+    Ok(ids)
 }
 
 /// Validate references against the same layered namespace used by readers.

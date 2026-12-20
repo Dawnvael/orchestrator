@@ -39,7 +39,7 @@ fn reviewer(parent: Option<&Goal>) -> &str {
 
 pub fn validate_participation(g: &Goal, actor: &Actor, resume: bool) -> Result<()> {
     actor.authorize(&g.owner, Some(g))?;
-    ensure!(!g.done(), "目标已完成");
+    g.ensure_running()?;
     ensure!(g.session.is_some() == resume, "请先认领或检查是否已认领");
     Ok(())
 }
@@ -104,6 +104,7 @@ fn validate(
         Fact::Delegate { parent, owner, .. } => {
             let mut upper = goals.read_goal(*parent)?;
             actor.authorize(&upper.owner, Some(&upper))?;
+            upper.ensure_running()?;
             ensure!(upper.phase() == Phase::Active, "仅进行中的 Owner 可委托");
             ensure!(owner != "user", "user 保留给用户");
             loop {
@@ -116,7 +117,11 @@ fn validate(
         }
         _ => {}
     }
-    ensure!(!g.done(), "目标已完成");
+    if matches!(fact, Fact::Feedback { .. }) {
+        g.ensure_open()?;
+    } else {
+        g.ensure_running()?;
+    }
     match fact {
         Fact::Feedback { .. } => actor.authorize("user", None)?,
         Fact::Accept { request, .. } | Fact::Reject { request, .. } => {

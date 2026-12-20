@@ -27,7 +27,7 @@ pub enum Mode {
     Workspace,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub host: Option<String>,
