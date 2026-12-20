@@ -1,4 +1,4 @@
-use super::{Project, failure, output};
+use super::{Core, Project, failure, output};
 use nix::{
     poll::{PollFd, PollFlags, poll},
     pty::{Winsize, openpty},
@@ -62,8 +62,6 @@ impl Project {
         cmd
     }
 }
-
-pub(super) struct Core(pub(super) Project);
 
 #[test]
 #[ignore = "requires hc"]
@@ -229,12 +227,6 @@ cat > received
     }
 }
 
-impl Drop for Core {
-    fn drop(&mut self) {
-        let _ = self.0.command("hc").args(["server", "stop"]).output();
-    }
-}
-
 #[test]
 #[ignore = "requires hc"]
 fn pack_role_recovery() {
@@ -397,7 +389,8 @@ fn host_arguments() {
         let screen = p.until(&["read", id], "核查员");
         assert!(
             screen.contains("覆盖版本")
-                && screen.contains(p.path().join("work.sqlite3").to_str().unwrap())
+                && screen.contains("get_session")
+                && !screen.contains("工作命令前缀")
         );
         assert_eq!(screen.contains("--no-daemon"), host == "codex");
     }
@@ -482,11 +475,15 @@ fn workflow() {
 
 #[test]
 #[ignore = "requires hc"]
-fn socket_only_and_live_events() {
+fn explicit_hc_and_live_events() {
     let Core(ref p) = Core(Project::new());
     p.hc(&["server", "start"]);
-    // A running core is sufficient for all operations except interactive attach.
-    let direct = |args: &[&str]| output(p.orch(args).env("PATH", "/nonexistent"));
+    let hc = env::split_paths(&env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("hc"))
+        .find(|path| path.is_file())
+        .unwrap();
+    let direct =
+        |args: &[&str]| output(p.orch(args).env("ORCH_HC", &hc).env("PATH", "/nonexistent"));
     direct(&["--as", "user", "new", "A", "观察", "收到退出事件"]);
     direct(&["--as", "user", "launch", "1", "console"]);
     p.until(&["read", "1"], "G1 >");
@@ -496,6 +493,7 @@ fn socket_only_and_live_events() {
     p.until(&["read", "1"], "socket-only");
     let mut watcher = p
         .orch(&["live", "--watch"])
+        .env("ORCH_HC", &hc)
         .env("PATH", "/nonexistent")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -555,7 +553,7 @@ fn discover_runtime_socket() {
     let hc = |args: &[&str]| output(p.command("hc").env_remove("HC_SOCKET").args(args));
     hc(&["server", "start"]);
     let mut bind = p.orch(&["--as", "A", "bind", "1", "t1"]);
-    bind.env_remove("HC_SOCKET").env("PATH", "/nonexistent");
+    bind.env_remove("HC_SOCKET");
     let result = {
         p.run(&["--as", "user", "new", "A", "test", "test"]);
         hc(&["run", "--bg", "--no-parent", "--", "/bin/cat", "-"]);

@@ -1,4 +1,5 @@
-//! User-scoped entry points. Project MCP configuration stays in pack::hosts.
+//! User-scoped skills, host guides and MCP registration.
+pub(crate) mod registration;
 use crate::{Command, changes::Changes, host, pack, project};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
@@ -165,6 +166,7 @@ impl Plan {
         check_directory(&dir)?;
         check_directory(skills.parent().context("缺少宿主路径")?)?;
         check_directory(&skills)?;
+        self.registration(name, user, home, remove)?;
         let file = dir.join(guide_name);
         let old = read(&file)?;
         let updated = guide(old.as_deref().unwrap_or_default(), remove)?;
@@ -172,12 +174,12 @@ impl Plan {
         for skill in ["orchestrator", "orchestrator-pack"] {
             let link = skills.join(skill);
             let source = home.join("skills").join(skill);
-            match fs::read_link(&link) {
-                Ok(target) if target == source && remove => {
+            match link.symlink_metadata() {
+                Ok(_) if crate::platform::link_matches(&link, &source) && remove => {
                     self.changes.unlink(&link, &source)?;
                     println!("解除 {}", link.display());
                 }
-                Ok(target) if target == source => {}
+                Ok(_) if crate::platform::link_matches(&link, &source) => {}
                 Err(e) if e.kind() == ErrorKind::NotFound => {
                     if !remove {
                         println!("链接 {} → {}", link.display(), source.display());
@@ -275,6 +277,9 @@ pub fn run(command: Command) -> Result<()> {
         Command::Doctor(hosts) | Command::Uninstall(hosts) => hosts,
         _ => unreachable!(),
     };
+    if doctor {
+        diagnose();
+    }
     let preview = doctor || matches!(&command, Command::Install(o) if o.dry_run);
     let mut hosts: BTreeSet<_> = options.host.iter().map(String::as_str).collect();
     if hosts.is_empty() {
@@ -285,7 +290,7 @@ pub fn run(command: Command) -> Result<()> {
         }
     }
     ensure!(!hosts.is_empty(), "未检测到宿主，请指定 --host");
-    let user = PathBuf::from(env::var_os("HOME").context("缺少 HOME")?);
+    let user = crate::platform::home_dir()?;
     ensure!(user.is_absolute(), "HOME 必须为绝对路径");
     let home = project::home()?;
     check_directory(&home)?;
@@ -293,7 +298,7 @@ pub fn run(command: Command) -> Result<()> {
         None
     } else {
         fs::create_dir_all(&home)?;
-        let lock = fs::File::open(&home)?;
+        let lock = crate::platform::lock_file(home.join("install.lock"))?;
         lock.try_lock().context("另一个安装操作正在进行")?;
         Some(lock)
     };
@@ -307,6 +312,9 @@ pub fn run(command: Command) -> Result<()> {
     }
     for name in hosts {
         plan.host(name, &user, &home, remove)?;
+        if doctor {
+            registration::diagnose_project(name)?;
+        }
         println!("已检查 {name} 全局入口");
     }
     if let Command::Install(options) = command
@@ -320,4 +328,39 @@ pub fn run(command: Command) -> Result<()> {
     );
     plan.changes.commit();
     Ok(())
+}
+
+fn diagnose() {
+    println!("运行平台 {} / {}", env::consts::OS, env::consts::ARCH);
+    for name in ["codex", "claude"] {
+        match crate::platform::executable(name) {
+            Ok(path) => println!("{name} · {}", path.display()),
+            Err(err) => println!("{name} · {err}"),
+        }
+    }
+    let hc = crate::herdr::executable().and_then(|path| {
+        let version = host::probe_command(&path, &["--version"])?;
+        host::probe_command(&path, &["connect", "--help"]).context("hc 缺少 connect 命令")?;
+        Ok(format!("{} · {version} · hc connect", path.display()))
+    });
+    match hc {
+        Ok(info) => println!("终端 · {info}"),
+        Err(err) => println!("终端不可用 · {err:#}"),
+    }
+    if crate::sandbox::available() {
+        println!("目录写保护 · sandbox-exec");
+    } else {
+        println!("目录写保护不可用 · 当前平台缺少可用的 sandbox-exec");
+    }
+    if let Ok(home) = project::home() {
+        let path = home.join("install.lock");
+        if path.is_file() {
+            match fs::File::open(path).and_then(|lock| lock.try_lock_shared().map_err(Into::into)) {
+                Ok(()) => println!("安装锁 · 可用"),
+                Err(err) => println!("安装锁 · 占用或不可用 ({err})"),
+            }
+        } else {
+            println!("安装锁 · 尚未创建");
+        }
+    }
 }

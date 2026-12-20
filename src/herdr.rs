@@ -1,10 +1,17 @@
 //! Terminal identity checks, commands and observation over a local RPC connection.
 mod observation;
-use crate::{rpc::Rpc, store::Launch, work::*};
+pub mod pool;
+pub mod rpc;
+mod transport;
+
+mod endpoint;
+use crate::{store::Launch, work::*};
 use anyhow::{Context, Result, ensure};
+pub use endpoint::executable;
 pub use observation::{AgentState, Observation, State};
+use rpc::Rpc;
 use serde_json::{Value, json};
-use std::{collections::HashMap, env, os::unix::process::CommandExt, process::Command};
+use std::{collections::HashMap, env, process::Command};
 
 fn verify(b: &Binding, core: &str, info: &Value) -> Result<()> {
     ensure!(b.core == core, "hc 实例已变化，请检查 HC_SESSION");
@@ -72,7 +79,7 @@ impl Snapshot {
     pub fn query(start: bool) -> Result<Self> {
         let mut rpc = Rpc::connect(start)?;
         let list = rpc.call("terminal.list", json!({"all":true}))?;
-        Self::from_list(rpc.core, list)
+        Self::from_list(rpc.core.clone(), list)
     }
     /// Apply only fields belonging to this event. In a turn event, "state"
     /// refers to the agent, not the terminal lifecycle.
@@ -145,6 +152,24 @@ pub fn binding(info: &Value, core: &str, launch: Option<&Launch>) -> Result<Bind
 }
 
 impl Rpc {
+    pub fn observe(&mut self, binding: &Binding) -> Result<Observation> {
+        Observation::parse(&self.inspect(binding)?)
+    }
+
+    pub fn send_input(
+        &mut self,
+        binding: &Binding,
+        text: String,
+        require_idle: bool,
+    ) -> Result<()> {
+        let mut params = json!({"terminal":binding.address,"text":text});
+        if require_idle {
+            params["if"] = json!("idle");
+        }
+        self.call("terminal.send", params)?;
+        Ok(())
+    }
+
     pub fn inspect(&mut self, b: &Binding) -> Result<Value> {
         ensure!(self.core == b.core, "请切回原 hc 实例");
         let info = self.call("terminal.get", json!({"terminal":b.address}))?;
@@ -201,7 +226,7 @@ impl Rpc {
             "outlive_parent":parent.is_some(),
             "no_notify":true,
             "wait":false,
-            "env":{"HC_SOCKET":self.path},
+            "env":endpoint::worker_env()?,
         });
         let info = self.call("terminal.run", request)?;
         binding(&info, &self.core, Some(op))
@@ -221,23 +246,27 @@ impl Rpc {
     }
 }
 
+pub fn read_screen(b: &Binding) -> Result<String> {
+    let mut rpc = Rpc::connect(true)?;
+    ensure!(!rpc.inspect(b)?.is_null(), "终端已移除");
+    let screen = rpc.call("terminal.read", json!({"terminal":b.address,"lines":50}))?;
+    Ok(screen["text"].as_str().context("无法读取屏幕")?.to_owned())
+}
+
 pub fn interact(g: &Goal, action: &str) -> Result<()> {
     let b = g.binding.as_ref().context("没有关联终端")?;
+    if action == "read" {
+        println!("{}", read_screen(b)?);
+        return Ok(());
+    }
     let mut rpc = Rpc::connect(true)?;
     let info = rpc.inspect(b)?;
     ensure!(!info.is_null(), "终端已移除");
     let addr = &b.address;
-    if action == "read" {
-        let screen = rpc.call("terminal.read", json!({"terminal":addr,"lines":50}))?;
-        println!("{}", screen["text"].as_str().context("无法读取屏幕")?);
-        return Ok(());
-    }
     ensure!(info["state"] == "live", "终端已退出");
-    Err(Command::new("hc")
-        .args(["attach", addr])
-        .env("HC_SOCKET", &rpc.path)
-        .exec()
-        .into())
+    drop(rpc);
+    pool::close_idle();
+    crate::platform::foreground(Command::new(executable()?).args(["attach", addr]))
 }
 
 #[cfg(test)]

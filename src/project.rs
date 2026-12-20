@@ -50,11 +50,10 @@ pub enum Action {
 }
 
 pub fn home() -> Result<PathBuf> {
-    let path = env::var_os("ORCH_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".orchestrator")
-        });
+    let path = match env::var_os("ORCH_HOME") {
+        Some(path) => PathBuf::from(path),
+        None => crate::platform::home_dir()?.join(".orchestrator"),
+    };
     ensure!(path.is_absolute(), "ORCH_HOME 必须为绝对路径");
     Ok(path)
 }
@@ -219,7 +218,7 @@ fn locate(
             break;
         }
     }
-    if allows_user_catalog(command) {
+    if allows_user_catalog(command) || (!managed && matches!(command, Command::Mcp { .. })) {
         return Ok(None);
     }
     if !managed
@@ -300,8 +299,69 @@ pub fn open(
         scope.root = Some(root);
     }
     let store = Store::scoped(db, &scope)?;
-    if managed && !matches!(command, Command::Worker { .. } | Command::Deliver { .. }) {
+    if managed
+        && !matches!(
+            command,
+            Command::Worker { .. } | Command::Deliver { .. } | Command::Dispatcher { .. }
+        )
+    {
         store.verify_ticket()?;
     }
     Ok(store)
+}
+
+/// A newly opened global MCP session has a catalog but no goal namespace.
+/// Bind it once, without copying the user catalog or changing process cwd.
+pub fn bind_project(store: &mut Store, requested: Option<&Path>) -> Result<()> {
+    let scope = store.scope()?;
+    ensure!(scope.user(), "会话已有项目，不能切换");
+    let cwd = env::current_dir()?.canonicalize()?;
+    let root = match requested {
+        Some(path) => {
+            ensure!(path.is_absolute(), "请提供项目根目录的绝对路径");
+            path.canonicalize()?
+        }
+        None => cwd,
+    };
+    ensure!(root.is_dir() && root.parent().is_some(), "请选择项目根目录");
+    let mut db = connect(Path::new(store.path()?))?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let entries = projects(&tx)?;
+    let mut found = None;
+    for dir in root.ancestors() {
+        if let Some((id, _, path)) = entries.iter().find(|(_, _, r)| r == dir) {
+            found = Some((*id, path.clone()));
+            break;
+        }
+        ensure!(
+            !dir.join(".orchestrator/work.sqlite3").is_file(),
+            "发现旧工作库，请执行 orch project import"
+        );
+    }
+    let (id, root) = match found {
+        Some(existing) => existing,
+        None => (register(&tx, &root, None)?, root),
+    };
+    tx.commit()?;
+    *store = Store::scoped(
+        db,
+        &Scope {
+            id,
+            root: Some(root),
+            home: scope.home,
+        },
+    )?;
+    Ok(())
+}
+
+pub fn list(store: &Store) -> Result<serde_json::Value> {
+    ensure!(store.scope()?.home.is_some(), "独立工作库没有项目目录");
+    let db =
+        Connection::open_with_flags(store.path()?, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    Ok(serde_json::Value::Array(
+        projects(&db)?
+            .into_iter()
+            .map(|(id, name, root)| serde_json::json!({"id":id,"name":name,"root":root}))
+            .collect(),
+    ))
 }

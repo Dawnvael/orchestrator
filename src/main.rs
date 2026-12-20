@@ -12,11 +12,12 @@ mod live;
 use live::tree;
 mod mcp;
 mod pack;
+mod platform;
 mod project;
 mod query;
-mod rpc;
 mod rules_cli;
 mod runtime;
+mod sandbox;
 mod store;
 mod work;
 mod workflow;
@@ -46,6 +47,7 @@ struct Cli {
     /// 选择登记的项目编号、名称或根目录
     #[arg(long)]
     project: Option<String>,
+    /// 使用指定身份进行人工操作或启动固定身份 MCP
     #[arg(long="as",value_parser=nonempty)]
     actor: Option<String>,
     #[command(subcommand)]
@@ -56,14 +58,16 @@ struct Cli {
 enum Command {
     /// 安装或更新用户级 Agent 入口，首次可附带 basic
     Install(install::Options),
-    /// 核对全局 Skill、链接及宿主指引
+    /// 核对用户级 MCP、Skill、宿主指引及本机运行能力
     Doctor(install::Hosts),
     /// 解除指定宿主的全局入口，保留用户资产
     Uninstall(install::Hosts),
+    /// 列出、登记项目或导入旧库
     Project {
         #[command(subcommand)]
         action: project::Action,
     },
+    /// 查看当前项目或全部项目的工作状态
     Status {
         #[arg(long)]
         all: bool,
@@ -78,13 +82,23 @@ enum Command {
         #[command(subcommand)]
         action: workspace::Action,
     },
-    /// 初始化项目宿主和 MCP 配置
+    /// 登记项目，按需同步原生 Skill
     Init {
-        #[arg(long, value_delimiter = ',', required = true)]
+        #[arg(long, value_delimiter = ',')]
         host: Vec<String>,
+        /// 已完成用户级安装时，移除本项目匹配的旧版 MCP 入口
+        #[arg(long)]
+        migrate_mcp: bool,
     },
     /// 通过标准输入输出提供 MCP 工作和资源接口
-    Mcp,
+    Mcp {
+        /// 可信的本地交互入口，按用户决定代办根目标操作
+        #[arg(long, conflicts_with = "managed")]
+        interactive: bool,
+        /// 托管启动必须验证终端凭据
+        #[arg(long, hide = true)]
+        managed: bool,
+    },
     /// 管理本地资源包
     Pack {
         #[arg(long, global = true, conflicts_with = "local")]
@@ -138,8 +152,10 @@ enum Command {
     /// 读取终端现场
     Read { target: Id },
     /// 空闲时提醒会话查看记录
+    #[command(hide = true)]
     Notify { target: Id },
     /// 联系直属上级 parent 或直属子目标编号
+    #[command(hide = true)]
     Send {
         to: String,
         #[arg(value_parser=nonempty)]
@@ -149,6 +165,8 @@ enum Command {
     },
     #[command(hide = true)]
     Deliver { target: Id },
+    #[command(hide = true)]
+    Dispatcher { core: String },
     /// 关联已有本机 hc 终端
     Bind {
         target: Id,
@@ -175,6 +193,7 @@ enum Command {
         program: String,
     },
     /// 用户指定承担者、目标、验收条件
+    #[command(hide = true)]
     New {
         owner: String,
         title: String,
@@ -184,6 +203,7 @@ enum Command {
         check: String,
     },
     /// 指定承担者认领
+    #[command(hide = true)]
     Claim {
         target: Id,
         session: String,
@@ -213,8 +233,10 @@ enum Command {
         reason: String,
     },
     /// 手动会话恢复
+    #[command(hide = true)]
     Resume { target: Id, session: String },
     /// 委托可独立验收的子目标
+    #[command(hide = true)]
     Delegate {
         target: Id,
         owner: String,
@@ -226,20 +248,24 @@ enum Command {
         check: String,
     },
     /// 选用 包名/方法 或一次性 Markdown 文件
+    #[command(hide = true)]
     Use {
         target: Id,
         path: String,
         reason: String,
     },
     /// 停用当前目标选用的方法，保留历史
+    #[command(hide = true)]
     Stop {
         target: Id,
         path: String,
         reason: String,
     },
     /// 记录方案与依据
+    #[command(hide = true)]
     Plan { target: Id, text: String },
     /// 用户直接反馈
+    #[command(hide = true)]
     Feedback {
         target: Id,
         text: String,
@@ -247,12 +273,14 @@ enum Command {
         delivery: Delivery,
     },
     /// 答复指定反馈
+    #[command(hide = true)]
     Reply {
         target: Id,
         feedback: Id,
         text: String,
     },
     /// 提交结果与证据
+    #[command(hide = true)]
     Submit {
         target: Id,
         result: String,
@@ -261,12 +289,14 @@ enum Command {
         delivery: Delivery,
     },
     /// 通过指定验收请求
+    #[command(hide = true)]
     Accept {
         target: Id,
         request: Id,
         reason: String,
     },
     /// 退回指定验收请求
+    #[command(hide = true)]
     Reject {
         target: Id,
         request: Id,
@@ -555,6 +585,12 @@ fn demo() -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let result = run_cli();
+    herdr::pool::close_idle();
+    result
+}
+
+fn run_cli() -> Result<()> {
     let cli = Cli::parse();
     if matches!(cli.command, Command::Demo) {
         return demo();
@@ -588,11 +624,11 @@ fn main() -> Result<()> {
         ticket: env::var("ORCH_TICKET").ok(),
         address: env::var("HC_TERMINAL_ID").ok(),
     });
-    if env::var_os("ORCH_TICKET").is_some() && !matches!(cli.command, Command::Mcp) {
+    if env::var_os("ORCH_TICKET").is_some() && !matches!(cli.command, Command::Mcp { .. }) {
         ensure!(actor.is_some(), "托管进程缺少身份");
     }
     let command = match cli.command {
-        Command::Init { host } => {
+        Command::Init { host, migrate_mcp } => {
             if let Some(actor) = actor.as_ref() {
                 actor.authorize("user", None)?;
             }
@@ -600,12 +636,15 @@ fn main() -> Result<()> {
                 env::var_os("ORCH_TICKET").is_none(),
                 "托管进程不能初始化项目"
             );
-            return store.init_hosts(&host);
+            return store.init_hosts(&host, migrate_mcp);
         }
         Command::Workspace { action } => {
             return workspace::manage(&mut store, actor.as_ref(), action);
         }
-        Command::Mcp => return mcp::run(store, actor),
+        Command::Mcp {
+            interactive,
+            managed,
+        } => return mcp::run(store, actor, interactive, managed),
         Command::Pack { action, local, .. } => {
             return pack::manage(&mut store, actor.as_ref(), action, local);
         }
@@ -651,7 +690,11 @@ fn main() -> Result<()> {
             let view = query::View::load(&mut store, actor.as_ref())?;
             return herdr::interact(view.private(target)?, action);
         }
-        Command::Deliver { target } => return delivery::run(&mut store, target),
+        Command::Deliver { target } => {
+            delivery::kick(&mut store, target);
+            return Ok(());
+        }
+        Command::Dispatcher { core } => return delivery::dispatcher::run(store, &core),
         Command::Worker {
             target,
             ticket,
@@ -715,13 +758,23 @@ fn main() -> Result<()> {
             delivery::kick(&mut store, target);
             show(&mut store, target, Some(&actor))
         }
-        Command::Recover { target } => runtime::recover(&mut store, &actor, target),
+        Command::Recover { target } => {
+            match runtime::recover(&mut store, &actor, target)? {
+                Some((host, address)) => println!("G{target} · {host} {address}"),
+                None => println!("未找到对应终端，已作废旧启动凭据，可重新 launch"),
+            }
+            Ok(())
+        }
         Command::Send { to, text, from } => {
             let target = delivery::send(&mut store, &actor, from, &to, &text)?;
             println!("发往 G{target} 的消息已保存");
             Ok(())
         }
-        Command::Notify { target } => delivery::notify(&mut store, &actor, target),
+        Command::Notify { target } => {
+            delivery::notify(&mut store, &actor, target)?;
+            println!("G{target} 提醒已保存");
+            Ok(())
+        }
         other => mutate(&mut store, &actor, other),
     }
 }

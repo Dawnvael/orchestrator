@@ -1,4 +1,5 @@
-use super::{Project, failure, herdr::Core, mcp::Client, output};
+use super::Core;
+use super::{Project, failure, mcp::Client, output};
 use serde_json::{Value, json};
 use std::{fs, process::Command};
 
@@ -187,6 +188,18 @@ fn migration_retargets_only_owned_hosts_and_replays_local_events() {
         let text = fs::read_to_string(p.path().join("a").join(file)).unwrap();
         assert!(text.contains("--project") && text.contains("orchestrator.sqlite3"));
     }
+    output(&mut p.global_entry(&["install", "--host", "codex,claude", "--without-basic"]));
+    output(
+        p.global_entry(&["init", "--host", "codex,claude", "--migrate-mcp"])
+            .current_dir(p.path().join("a")),
+    );
+    assert_eq!(
+        fs::read_to_string(p.path().join("a/.codex/config.toml")).unwrap(),
+        "# custom\n"
+    );
+    let migrated: Value =
+        serde_json::from_slice(&fs::read(p.path().join("a/.mcp.json")).unwrap()).unwrap();
+    assert!(migrated["mcpServers"].get("orch").is_none());
     assert!(p.in_dir("a", &["show", "1"]).contains("legacy"));
     p.in_dir("a", &["--as", "user", "new", "A", "fresh", "proof"]);
     assert!(p.in_dir("a", &["show", "2"]).contains("fresh"));
@@ -220,6 +233,7 @@ fn project_can_disable_policy_but_user_lint_stays_bound() {
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn same_goal_and_actor_have_distinct_managed_workspaces() {
     let Core(ref p) = Core(Project::new());
@@ -323,6 +337,7 @@ impl Project {
     fn global_entry(&self, args: &[&str]) -> Command {
         let mut cmd = self.scoped("app", args);
         cmd.env("HOME", self.path().join("fake-user"))
+            .env("USERPROFILE", self.path().join("fake-user"))
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR");
         cmd
@@ -347,7 +362,7 @@ fn global_entries_are_independent_of_user_owned_pack() {
                 .join(host)
                 .join("skills")
                 .join(skill);
-            assert!(root.is_symlink() && root.join("SKILL.md").is_file());
+            assert!(root.read_link().is_ok() && root.join("SKILL.md").is_file());
         }
     }
     let basic = p.path().join("user/packs/basic");
@@ -382,15 +397,18 @@ fn global_entries_are_independent_of_user_owned_pack() {
     );
     assert!(!p.in_dir("app", &["context"]).contains("basic/"));
     let link = p.path().join("fake-user/.agents/skills/orchestrator");
+    #[cfg(unix)]
     fs::remove_file(&link).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(&link).unwrap();
     failure(
         &mut p.global_entry(&["doctor", "--host", "codex"]),
         "需要更新",
     );
     output(&mut p.global_entry(&["install", "--host", "codex", "--repair"]));
-    assert!(link.is_symlink());
+    assert!(link.read_link().is_ok());
     output(&mut p.global_entry(&["uninstall", "--host", "codex"]));
-    assert!(!link.is_symlink());
+    assert!(link.symlink_metadata().is_err());
     assert_eq!(
         fs::read_to_string(p.path().join(guide)).unwrap(),
         "Original rules\n"
@@ -453,4 +471,311 @@ fn concurrent_replacements_affect_only_the_selected_project() {
         "{tree}"
     );
     assert!(!p.in_dir("second", &["tree"]).contains("G2"));
+}
+
+#[test]
+#[ignore = "requires hc"]
+fn dispatcher_drains_two_projects_with_overlapping_goal_numbers() {
+    let Core(ref p) = Core(Project::new());
+    for dir in ["first project", "第二个项目"] {
+        for id in 1..=4 {
+            p.in_dir(dir, &["--as", "user", "new", "A", dir, "proof"]);
+            p.in_dir(dir, &["--as", "user", "launch", &id.to_string(), "console"]);
+            // The worker runs its own startup kick before printing this prompt.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+            while !p
+                .in_dir(dir, &["read", &id.to_string()])
+                .contains(&format!("G{id} >"))
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "worker G{id} unavailable"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+    let db = rusqlite::Connection::open(p.path().join("user/orchestrator.sqlite3")).unwrap();
+    let pending = || {
+        db.query_row(
+            "SELECT count(*) FROM scoped_deliveries WHERE delivered=0",
+            [],
+            |row| row.get::<_, usize>(0),
+        )
+        .unwrap()
+    };
+    // Simulate durable messages left by a previous dispatcher. One wakeup
+    // from the first project must drain both scopes, including their G1s.
+    db.execute(
+        "INSERT INTO scoped_deliveries(project_id,id,target,message)
+        SELECT project_id,target,target,'pending' FROM scoped_goal_view_v1",
+        [],
+    )
+    .unwrap();
+    assert_eq!(pending(), 8);
+    let mut wake = p.scoped("first project", &["deliver", "1"]);
+    #[cfg(unix)]
+    {
+        p.script(
+            "monitor",
+            r#"echo "$$" >> "$XDG_STATE_HOME/proxies"
+exec hc "$@""#,
+        );
+        wake.env("ORCH_HC", p.path().join("monitor"));
+    }
+    output(&mut wake);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while pending() > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "remaining: {}",
+            pending()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    #[cfg(unix)]
+    {
+        let count = fs::read_to_string(p.path().join("proxies"))
+            .unwrap()
+            .lines()
+            .count();
+        assert!(
+            (2..=5).contains(&count),
+            "created {count} proxies for eight terminals"
+        );
+    }
+}
+
+#[test]
+fn global_mcp_first_goal_review_and_restart() {
+    let p = Project::new();
+    p.shared_pack();
+    let mut session = Client::start(p.scoped("app", &["mcp", "--interactive"]));
+    let info = session.call("get_session", json!({}));
+    assert_eq!(info["mode"], "interactive");
+    assert_eq!(info["project"]["registered"], false);
+    assert_eq!(session.call("get_tree", json!({}))["goals"], json!([]));
+    assert_eq!(
+        session.call("list_packs", json!({}))["packs"][0]["scope"],
+        "user"
+    );
+    session.denied(
+        "create_goal",
+        json!({"owner":"user","title":"bad","check":"proof"}),
+    );
+    assert_eq!(
+        session.call("list_projects", json!({}))["projects"],
+        json!([])
+    );
+    let goal = session.call(
+        "create_goal",
+        json!({"owner":"A","title":"root","check":"proof"}),
+    );
+    assert_eq!(goal["target"], 1);
+    assert!(goal["context"].is_object());
+    assert_eq!(session.call("get_session", json!({}))["project"]["id"], 1);
+    session.denied("register_project", json!({"root":p.path()}));
+    session.denied("update_plan", json!({"target":1,"text":"not claimed"}));
+    session.call("claim_goal", json!({"target":1,"session":"interactive"}));
+    let info = session.call("get_session", json!({}));
+    assert_eq!(info["actor"], "A");
+    assert_eq!(info["target"], 1);
+    session.call("update_plan", json!({"text":"fix"}));
+    let feedback = session.call("feedback", json!({"target":1,"text":"include recovery"}));
+    session.call("reply", json!({"feedback":feedback["event"],"text":"done"}));
+    session.call("pause_goal", json!({"target":1}));
+    session.denied("submit", json!({"result":"done","evidence":"proof"}));
+    session.call("continue_goal", json!({"target":1}));
+    let request = session.call("submit", json!({"result":"done","evidence":"proof"}));
+    drop(session);
+    let mut client = Client::start(p.scoped("app/nested", &["mcp", "--interactive"]));
+    assert_eq!(client.call("get_session", json!({}))["project"]["id"], 1);
+    client.call(
+        "accept",
+        json!({"target":1,"request":request["event"],"reason":"confirmed"}),
+    );
+    assert_eq!(
+        client.call("get_goal", json!({"target":1}))["status"],
+        "完成"
+    );
+    assert!(!p.path().join("app/.mcp.json").exists());
+    assert!(!p.path().join("app/.codex/config.toml").exists());
+}
+
+#[test]
+fn user_mcp_install_repair_conflicts_and_migration() {
+    let p = Project::new();
+    let codex = "fake-user/.codex/config.toml";
+    let claude = "fake-user/.claude.json";
+    p.put(codex, "# retained\nmodel = 'custom'\n");
+    p.put(
+        claude,
+        r#"{"setting":"keep","mcpServers":{"other":{"command":"custom"}}}"#,
+    );
+    let install = ["install", "--host", "codex,claude"];
+    output(&mut p.global_entry(&install));
+    let read = |path: &str| fs::read_to_string(p.path().join(path)).unwrap();
+    let config = read(codex).parse::<toml::Table>().unwrap();
+    assert_eq!(
+        config["mcp_servers"]["orch"]["args"][1].as_str(),
+        Some("--interactive")
+    );
+    let c: Value = serde_json::from_str(&read(claude)).unwrap();
+    assert_eq!(
+        c["mcpServers"]["orch"]["args"],
+        json!(["mcp", "--interactive"])
+    );
+    assert_eq!(c["setting"], "keep");
+    // If Codex is installed, exercise its own parser against the temporary registration.
+    let codex_cli = std::process::Command::new("codex")
+        .current_dir(p.path().join("app"))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("CODEX_HOME", p.path().join("fake-user/.codex"))
+        .env("TMPDIR", p.path())
+        .args(["mcp", "get", "orch", "--json"])
+        .output();
+    if let Ok(result) = codex_cli {
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let registered: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(
+            registered["transport"]["args"],
+            json!(["mcp", "--interactive"])
+        );
+    }
+    let before = read(claude);
+    output(&mut p.global_entry(&install));
+    assert_eq!(before, read(claude));
+    p.put(codex, "# retained\nmodel = 'custom'\n");
+    failure(
+        &mut p.global_entry(&["doctor", "--host", "codex"]),
+        "需要更新",
+    );
+    output(&mut p.global_entry(&["install", "--repair", "--host", "codex"]));
+    output(&mut p.global_entry(&["init", "--host", "codex,claude"]));
+    assert!(!p.path().join("app/.mcp.json").exists());
+    let project = p.path().join("app/.mcp.json");
+    let db = p
+        .path()
+        .join("user/orchestrator.sqlite3")
+        .canonicalize()
+        .unwrap();
+    let old =
+        json!({"command":env!("CARGO_BIN_EXE_orch"),"args":["--db",db,"--project","1","mcp"]});
+    p.put(
+        "app/.mcp.json",
+        &json!({"mcpServers":{"orch":old,"custom":{"command":"test"}}}).to_string(),
+    );
+    output(&mut p.global_entry(&["init", "--host", "claude", "--migrate-mcp"]));
+    let updated: Value = serde_json::from_slice(&fs::read(project).unwrap()).unwrap();
+    assert_eq!(updated["mcpServers"], json!({"custom":{"command":"test"}}));
+    p.put(claude, r#"{"mcpServers":{"orch":{"command":"custom"}}}"#);
+    failure(&mut p.global_entry(&install), "已有其他");
+    output(&mut p.global_entry(&["uninstall", "--host", "codex,claude"]));
+    assert_eq!(read(codex), "# retained\nmodel = 'custom'\n");
+    assert_eq!(
+        read(claude),
+        r#"{"mcpServers":{"orch":{"command":"custom"}}}"#
+    );
+}
+
+#[test]
+fn unbound_reader_and_managed_credentials_fail_closed() {
+    let p = Project::new();
+    let mut client = Client::start(p.scoped("app", &["mcp"]));
+    assert_eq!(client.call("get_session", json!({}))["mode"], "read_only");
+    let tools = client.request("tools/list", json!({}));
+    assert!(
+        tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| tool["annotations"]["readOnlyHint"] == true)
+    );
+    failure(&mut p.scoped("app", &["mcp", "--managed"]), "缺少凭据");
+    failure(
+        p.scoped("app", &["mcp", "--interactive"])
+            .env("ORCH_MANAGED", "1"),
+        "缺少凭据",
+    );
+    assert!(p.in_dir("app", &["project", "list"]).is_empty());
+}
+
+#[test]
+fn interactive_pack_maintenance_shares_cli_fingerprints() {
+    let p = Project::new();
+    let mut session = Client::start(p.scoped("app", &["mcp", "--interactive"]));
+    session.call("register_project", json!({}));
+    let path = p.path().join("methods");
+    session.call("manage_pack", json!({"action":"init","path":path}));
+    p.put("methods/playbooks/fix.md", "# first");
+    session.call("validate_pack", json!({"path":path}));
+    session.call("manage_pack", json!({"action":"add","path":path}));
+    assert_eq!(
+        session.call("get_pack", json!({"name":"methods"}))["packs"][0]["name"],
+        "methods"
+    );
+    assert_eq!(
+        session.call(
+            "explain_resource",
+            json!({"kind":"playbook","id":"methods/fix"})
+        )["source"],
+        "project"
+    );
+    p.put("methods/playbooks/fix.md", "# next");
+    assert_eq!(
+        session.call("diff_pack", json!({"name":"methods"}))["changed"],
+        true
+    );
+    session.call("refresh_pack", json!({"name":"methods"}));
+    session.call("sync_skills", json!({}));
+    assert!(
+        p.in_dir("app", &["pack", "diff", "methods"])
+            .contains("无变化")
+    );
+}
+
+#[test]
+fn interactive_owner_delegates_and_only_reviews_direct_reports() {
+    let p = Project::new();
+    let mut owner = Client::start(p.scoped("app", &["mcp", "--interactive"]));
+    let start = json!({"goal":{"owner":"A","title":"root","check":"proof"},"session":"main"});
+    owner.denied("start_goal",json!({"goal":{"owner":"A","title":"root","check":"proof"},"session":"main","role":"missing/role"}));
+    assert_eq!(owner.call("get_tree", json!({}))["goals"], json!([]));
+    let receipt = owner.call("start_goal", start);
+    assert_eq!(receipt["target"], 1);
+    assert_eq!(receipt["claimed"], true);
+    owner.call(
+        "delegate",
+        json!({"owner":"B","title":"child","why":"independent","check":"evidence"}),
+    );
+    owner.denied("claim_goal", json!({"target":2,"session":"wrong"}));
+    let mut worker = Client::start(p.scoped("app", &["--as", "B", "mcp"]));
+    worker.call("claim_goal", json!({"target":2,"session":"independent"}));
+    let review = worker.call(
+        "submit",
+        json!({"target":2,"result":"done","evidence":"ok"}),
+    );
+    owner.call(
+        "accept",
+        json!({"target":2,"request":review["event"],"reason":"checked"}),
+    );
+    let request = owner.call("submit", json!({"result":"all done","evidence":"ok"}));
+    owner.call(
+        "accept",
+        json!({"target":1,"request":request["event"],"reason":"user confirmed"}),
+    );
+    let db = rusqlite::Connection::open(p.path().join("user/orchestrator.sqlite3")).unwrap();
+    let actors = db
+        .prepare("SELECT actor FROM scoped_events WHERE action='accept' ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(actors, ["A", "user"]);
 }

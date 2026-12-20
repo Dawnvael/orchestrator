@@ -1,4 +1,4 @@
-use super::{Project, herdr::Core, output};
+use super::{Core, Project, output};
 use serde_json::Value;
 use std::{fs, os::unix::fs::symlink, path::PathBuf};
 

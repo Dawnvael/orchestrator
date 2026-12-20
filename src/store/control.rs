@@ -5,10 +5,7 @@ use crate::work::control::{Control, Plan};
 impl Store {
     pub fn operation_lock(&self, name: &str) -> Result<std::fs::File> {
         let path = format!("{}.P{}.{}.lock", self.path()?, self.scope()?.id, name);
-        Ok(std::fs::File::options()
-            .create(true)
-            .append(true)
-            .open(path)?)
+        Ok(crate::platform::lock_file(path)?)
     }
 
     pub fn control(&mut self, target: Id, action: Control) -> Result<Plan> {

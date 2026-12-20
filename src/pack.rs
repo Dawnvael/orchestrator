@@ -1,6 +1,7 @@
 use resource::Resource;
 mod cli;
 mod edit;
+pub(crate) mod maintenance;
 pub mod resource;
 use anyhow::{Context, Result, ensure};
 pub use cli::{Action, Browse, PlaybookBrowse, browse, manage, playbook};

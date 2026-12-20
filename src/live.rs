@@ -1,7 +1,8 @@
 //! CLI rendering and subscription. Core reports are ephemeral, independent of work facts.
 use crate::{
+    herdr::rpc,
     herdr::{self, AgentState, Observation, State},
-    query, rpc,
+    query,
     store::Store,
     work::{Actor, Id},
 };
@@ -148,9 +149,8 @@ fn watch_connection(
     start: bool,
     actor: Option<&Actor>,
 ) -> Result<()> {
-    let rpc = rpc::Rpc::connect(start)?;
-    let core = rpc.core.clone();
-    let (mut stream, initial) = rpc.subscribe()?;
+    let (mut stream, initial) = rpc::Rpc::subscribe(start)?;
+    let core = stream.core().to_owned();
     let mut snapshot = herdr::Snapshot::from_list(core.clone(), initial)?;
     println!("已订阅 herdr-core · {core}");
     let view = query::View::load(store, actor)?;

@@ -24,7 +24,7 @@ pub fn copy(
     id: &str,
     promote: bool,
     expected: Option<String>,
-) -> Result<()> {
+) -> Result<std::path::PathBuf> {
     actor.context("需要 --as user")?.authorize("user", None)?;
     ensure!(
         std::env::var_os("ORCH_TICKET").is_none(),
@@ -104,17 +104,18 @@ pub fn copy(
     let _ = fs::remove_file(tmp);
     result?;
     lock.commit()?;
-    println!("{}", path.display());
-    Ok(())
+    Ok(path)
 }
 
-pub fn diff(db: &Connection, id: &str) -> Result<()> {
+pub fn diff(db: &Connection, id: &str) -> Result<String> {
+    use std::fmt::Write;
+    let mut output = String::new();
     let (_, _, a) = resolver::resolve(db, "playbook", &format!("user:{id}"), None)?;
     let (_, _, b) = resolver::resolve(db, "playbook", &format!("project:{id}"), None)?;
-    println!("user:{id} · {}", hash(&a));
+    writeln!(output, "user:{id} · {}", hash(&a))?;
     if a == b {
-        println!("无变化");
-        return Ok(());
+        writeln!(output, "无变化")?;
+        return Ok(output);
     }
     let old: Vec<_> = a.lines().collect();
     let new: Vec<_> = b.lines().collect();
@@ -125,12 +126,12 @@ pub fn diff(db: &Connection, id: &str) -> Result<()> {
         .zip(new[prefix..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    println!("project:{id} · 第 {} 行起", prefix + 1);
+    writeln!(output, "project:{id} · 第 {} 行起", prefix + 1)?;
     for line in &old[prefix..old.len() - suffix] {
-        println!("- {line}");
+        writeln!(output, "- {line}")?;
     }
     for line in &new[prefix..new.len() - suffix] {
-        println!("+ {line}");
+        writeln!(output, "+ {line}")?;
     }
-    Ok(())
+    Ok(output)
 }

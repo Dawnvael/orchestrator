@@ -59,7 +59,7 @@ impl HostAdapter for Claude {
     fn prepare(&self, spec: &AgentSpec, layout: &Layout) -> Result<LaunchPlan> {
         let mut plan = LaunchPlan::new(spec, layout);
         let mut mcp_args = spec.db_args.clone();
-        mcp_args.push("mcp".into());
+        mcp_args.extend(["mcp".into(), "--managed".into()]);
         let mut settings = json!({});
         if let Some(model) = &spec.profile.model {
             settings["model"] = json!(model);
@@ -83,6 +83,10 @@ impl HostAdapter for Claude {
             self.merge_config("", &mcp_args, None)?
                 .context("生成 Claude 配置失败")?,
         );
+        plan.args.push(format!(
+            "--mcp-config={}",
+            layout.run.join(".mcp.json").display()
+        ));
         plan.add_skills(".claude", spec);
         if spec.profile.mode == Mode::Workspace {
             plan.args.push(spec.task.clone());

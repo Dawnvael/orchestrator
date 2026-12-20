@@ -1,12 +1,12 @@
 //! Coordinate durable control decisions with best-effort terminal effects.
 use crate::{
     delivery, herdr,
-    rpc::Rpc,
+    herdr::rpc::Rpc,
     runtime,
     store::Store,
     work::{Actor, Binding, Goals, Id, control::Control},
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -112,7 +112,7 @@ fn interrupt_all(
         }
     }
     // Complete the caller last. Bound simultaneous connections even for large trees.
-    for chunk in pending.chunks(8).chain(last.chunks(1)) {
+    for chunk in pending.chunks(herdr::pool::LIMIT).chain(last.chunks(1)) {
         std::thread::scope(|scope| {
             let jobs = chunk
                 .iter()
@@ -147,18 +147,17 @@ fn resume_status(
     if reviewing {
         return Ok("等待验收".into());
     }
-    let info = Rpc::connect(false)?.inspect(binding)?;
-    if info.is_null() || info["state"] == "finished" {
+    let info = Rpc::connect(false)?.observe(binding)?;
+    if matches!(info.state, herdr::State::Removed | herdr::State::Finished) {
         if binding.ticket.is_none() {
             return Ok(format!("外部终端已退出，请重新 bind {id}"));
         }
         let address = runtime::restart(store, actor, id, binding)?;
         return Ok(format!("已重新启动 {} {address}", binding.host));
     }
-    let state = info["state"].as_str().context("缺少终端状态")?;
-    Ok(match state {
-        "live" if crate::host::is_console(&binding.host) => "练习终端可继续".into(),
-        "live" => "恢复提醒已登记，空闲时投递".into(),
-        _ => format!("请核对终端状态 {state}"),
+    Ok(match info.state {
+        herdr::State::Live if crate::host::is_console(&binding.host) => "练习终端可继续".into(),
+        herdr::State::Live => "恢复提醒已登记，空闲时投递".into(),
+        _ => "请核对终端状态".into(),
     })
 }

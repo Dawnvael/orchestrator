@@ -73,7 +73,7 @@ impl Store {
                 }
                 let source = PathBuf::from(row.get::<_, String>(1)?);
                 ensure!(
-                    source.is_dir() && link.read_link().ok().as_ref() == Some(&source),
+                    source.is_dir() && crate::platform::link_matches(&link, &source),
                     "Skill 链接已变化，请刷新资源包"
                 );
                 let name = link

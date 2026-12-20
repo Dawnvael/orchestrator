@@ -5,7 +5,7 @@ use crate::{
     work::{Goal, Id},
     workspace::Layout,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::collections::BTreeMap;
 
 use crate::pack::resource::Resource;
@@ -79,23 +79,7 @@ impl LaunchContext {
         layout: &Layout,
         profile: Profile,
     ) -> Result<(AgentSpec, ProjectContext)> {
-        let native = self.initialized || profile.mode == crate::host::Mode::Workspace;
-        let guide = if native {
-            "使用 orch MCP 的 get_goal 查看现场，按需发现 Playbook，完成后 submit 送审。".into()
-        } else {
-            let mut args = vec![
-                std::env::current_exe()?
-                    .to_str()
-                    .context("路径编码")?
-                    .to_owned(),
-            ];
-            args.extend(self.db_args.iter().cloned());
-            args.extend(["--as".into(), goal.owner.clone()]);
-            let prefix = shlex::try_join(args.iter().map(String::as_str))?;
-            format!(
-                "工作命令前缀：{prefix}。先 show {id}，完成后 submit {id} '结果' '证据' --notify。"
-            )
-        };
+        let guide = "使用 orch MCP 的 get_session 核实受托身份，get_goal 和 get_context 查看现场与规则，按需读取资源。用 submit 送审。身份、项目或 MCP 连接异常时停止写入并报告，不得切换身份或改用业务 CLI。";
         let role = op
             .role_snapshot
             .as_ref()

@@ -5,7 +5,6 @@ use std::{
     collections::BTreeSet,
     fs,
     io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
     path::{Component, Path, PathBuf},
 };
 
@@ -19,9 +18,7 @@ fn directory(path: &Path) -> Result<()> {
 }
 
 fn create(path: &Path) -> Result<()> {
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(path)
+    crate::platform::create_private_dir(path)
         .with_context(|| format!("无法创建专属目录 {}", path.display()))
 }
 
@@ -34,11 +31,7 @@ fn ensure_directory(path: &Path) -> Result<()> {
 }
 
 fn write(path: &Path, content: &str) -> Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut file = crate::platform::create_private_file(path)?;
     file.write_all(content.as_bytes())?;
     Ok(())
 }
@@ -103,7 +96,7 @@ impl Publication {
             write(&layout.run.join(relative), text)?;
         }
         for (relative, source) in &run.plan.links {
-            symlink(source, layout.run.join(relative))?;
+            crate::platform::link_directory(source, layout.run.join(relative))?;
         }
         Ok(guard)
     }
@@ -133,7 +126,10 @@ pub fn verify(run: &PreparedRun) -> Result<()> {
     for (relative, source) in &run.plan.links {
         let path = managed_path(&run.layout.run, relative)?;
         directory(path.parent().context("缺少链接目录")?)?;
-        ensure!(path.read_link()? == *source, "Skill 链接已变化");
+        ensure!(
+            crate::platform::link_matches(&path, source),
+            "Skill 链接已变化"
+        );
     }
     Ok(())
 }
@@ -183,7 +179,7 @@ pub fn clean(
                     verify_file(&path, text)?;
                 } else {
                     ensure!(
-                        path.read_link()? == run.plan.links[relative],
+                        crate::platform::link_matches(&path, &run.plan.links[relative]),
                         "Skill 链接已变化"
                     );
                 }
@@ -211,7 +207,11 @@ pub fn clean(
     if !dry_run {
         for file in files.into_iter().rev() {
             if present(&file)? {
-                fs::remove_file(file)?;
+                if file.read_link().is_ok() {
+                    crate::platform::unlink_directory(file)?;
+                } else {
+                    fs::remove_file(file)?;
+                }
             }
         }
         for dir in dirs.into_iter().rev() {

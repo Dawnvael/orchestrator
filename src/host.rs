@@ -1,6 +1,6 @@
 //! Host-specific configuration is rendered into a plan, never executed by an adapter.
 mod claude;
-mod codex;
+pub(crate) mod codex;
 mod console;
 
 use crate::{context::AgentSpec, workspace::Layout};
@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -206,28 +205,10 @@ pub trait HostAdapter: Sync {
     }
 
     fn version(&self) -> Result<String> {
-        use std::{
-            process::{Command, Stdio},
-            time::Duration,
-        };
-        use wait_timeout::ChildExt;
         if self.builtin() {
             return Ok(env!("CARGO_PKG_VERSION").into());
         }
-        let mut child = Command::new(self.executable()?)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        if child.wait_timeout(Duration::from_secs(3))?.is_none() {
-            let _ = child.kill();
-            child.wait()?;
-            anyhow::bail!("版本查询超时");
-        }
-        let output = child.wait_with_output()?;
-        ensure!(output.status.success(), "版本查询失败");
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        probe_command(Path::new(&self.executable()?), &["--version"])
     }
 
     fn executable(&self) -> Result<String> {
@@ -235,16 +216,30 @@ pub trait HostAdapter: Sync {
             return Ok(String::new());
         }
         let host = self.id();
-        let path = env::var_os("PATH").context("缺少 PATH")?;
-        let bin = env::split_paths(&path)
-            .map(|d| d.join(host))
-            .find(|p| {
-                p.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            })
-            .with_context(|| format!("未安装 {host}"))?;
-        Ok(std::path::absolute(bin)?.display().to_string())
+        Ok(crate::platform::executable(host)?.display().to_string())
     }
+}
+
+pub fn probe_command(path: &Path, args: &[&str]) -> Result<String> {
+    use std::{
+        process::{Command, Stdio},
+        time::Duration,
+    };
+    use wait_timeout::ChildExt;
+    let mut child = Command::new(path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if child.wait_timeout(Duration::from_secs(3))?.is_none() {
+        let _ = child.kill();
+        child.wait()?;
+        anyhow::bail!("程序探测超时");
+    }
+    let output = child.wait_with_output()?;
+    ensure!(output.status.success(), "程序探测失败");
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 static ADAPTERS: &[&dyn HostAdapter] = &[&codex::Codex, &claude::Claude, &console::Console];

@@ -6,7 +6,6 @@ use crate::{
     work::Actor,
 };
 use anyhow::{Context, Result, ensure};
-use std::process::Command;
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -82,15 +81,7 @@ pub fn manage(store: &mut Store, actor: Option<&Actor>, action: Action) -> Resul
                 "工作区路径已变化"
             );
             if matches!(action, Action::Open { .. }) {
-                let opener = if cfg!(target_os = "macos") {
-                    "open"
-                } else {
-                    "xdg-open"
-                };
-                ensure!(
-                    Command::new(opener).arg(&path).status()?.success(),
-                    "无法打开目录"
-                );
+                crate::platform::open_directory(&path)?;
             } else {
                 println!("{}", path.display());
             }

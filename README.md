@@ -2,7 +2,7 @@
 
 面向个人、在单机上协调多个 Agent 的长期工作系统。用户可以从一个模糊的想法开始，也可以带着已有仓库直接提出修复要求。每次工作围绕一个可检查的结果展开，后续参与者能沿历史事实接手。
 
-**本地 CLI 和 MCP 服务** 用 SQLite 保存目标、委托、反馈与验收，借助 herdr-core 运行独立终端。用户可以从目标树进入工作现场，Owner 根据反馈继续推进。[系统设计 PRD](docs/orchestrator-prd.md) 定义完整产品。
+**Agent 通过用户级 MCP 执行业务，CLI 负责安装、诊断、终端接管与人工干预。** 系统用 SQLite 保存目标、委托、反馈与验收，借助 herdr-core 运行独立终端。用户可以从目标树进入工作现场，Owner 根据反馈继续推进。[系统设计 PRD](docs/orchestrator-prd.md) 定义完整产品。
 
 ## 通过 Agent 使用
 
@@ -27,11 +27,11 @@
 
 | 用户要判断的事 | Agent 从哪里看 |
 | --- | --- |
-| 这类工作通常怎么做 | `playbook list` 发现建议流程，`outline` 看步骤和引用。Owner 可组合、跳过或另选做法 |
-| 谁负责、能用什么 | `role show` 查看职责，`skill show` 查看技能说明。实际调用由宿主提供 |
-| 哪些规则在生效 | `context` 显示 Policy 行为指引和 Lint 强制限制，覆盖范围见[项目规则与目录保护](#项目规则与目录保护) |
-| 当前用的哪一版 | `playbook explain` 查看此刻的解析结果，MCP `get_goal_resources` 查看选用时的原文 |
-| 工作做到哪里 | `status` 查看当前项目，`show` 核对交付和证据，`live` 另查终端及宿主报告 |
+| 当前身份与项目 | `get_session` 核对会话模式、项目、目标和能力 |
+| 这类工作通常怎么做 | `list_resources` 发现建议方法，`inspect_resources` 比较目录，`read_resource` 按需读取 |
+| 哪些规则在生效 | `get_context` 查询 Policy 和 Lint，覆盖范围见[项目规则与目录保护](#项目规则与目录保护) |
+| 当前用的哪一版 | `explain_resource` 查看解析来源，`get_goal_resources` 查看选用时的原文 |
+| 工作做到哪里 | `get_tree`、`get_goal` 查看交付与证据，`get_runtime` 查询实际终端状态 |
 
 Agent 各自保有会话上下文。接手时以当前代码、配置和实际运行结果判断现状，用项目工作记录核对历史。宿主保存的对话可供参考，缺少信息时重新核实和推理，必要时由用户另立目标。用户可以要求 Agent 将经验整理为候选修改，决定范围后再写入相应资源。[设计决定](docs/orchestrator-prd.md#1-已经作出的取舍)
 
@@ -46,7 +46,25 @@ orch demo
 orch -h
 ```
 
-生成的 `target/release/orch` 内嵌 SQLite。可单独运行，也可以导入[独立基础包](orchestrator-packs/README.md)。终端功能需要本机 `hc`，模型运行需要对应宿主。
+Windows 用户可在 PowerShell 中构建并运行。
+
+```powershell
+cargo build --release --locked
+$env:Path = "$PWD\target\release;$env:Path"
+orch demo
+orch host list
+```
+
+macOS、Linux 生成 `target/release/orch`，Windows 生成 `target\release\orch.exe`。程序内嵌 SQLite。可单独运行，也可以导入[独立基础包](orchestrator-packs/README.md)。终端功能需要支持 `hc connect` 的本机 Herdr CLI，模型运行需要对应宿主。
+
+| 能力 | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| Skill 目录链接 | 符号链接 | 符号链接 | 目录符号链接，缺少权限时尝试 Junction |
+| 工作区权限 | 目录 0700、文件 0600 | 目录 0700、文件 0600 | 私有目录 DACL，子文件继承 |
+| 打开工作区 | open | xdg-open | Explorer |
+| Lint 强制写保护 | 需要 sandbox-exec | 拒绝启用及受保护启动 | 拒绝启用及受保护启动 |
+
+当前版本已在 macOS 上进行 Herdr 联测，Linux 和 Windows x86_64 已完成交叉构建，仍需原生运行验证。
 
 ### 全局安装与升级
 
@@ -58,12 +76,12 @@ orch install
 orch doctor
 ```
 
-默认检测 PATH 中的 Codex 和 Claude Code，也可指定 `--host codex,claude`。安装程序将两个内置入口写入用户工作目录的 `skills/`，链接到 Codex 的 `~/.agents/skills/` 和 Claude Code 的 `~/.claude/skills/`。全局指引只维护 `~/.codex/AGENTS.md` 与 `~/.claude/CLAUDE.md` 中带 orchestrator 标记的区块。支持自定义 CODEX_HOME 和 CLAUDE_CONFIG_DIR。重开会话后通过自然语言使用。
+默认检测 PATH 中的 Codex 和 Claude Code，也可指定 `--host codex,claude`。安装程序将两个内置入口写入用户工作目录的 `skills/`，链接到 Codex 的 `~/.agents/skills/` 和 Claude Code 的 `~/.claude/skills/`。全局指引只维护 `~/.codex/AGENTS.md` 与 `~/.claude/CLAUDE.md` 中带 orchestrator 标记的区块。安装同时向 Codex 的 `~/.codex/config.toml` 和 Claude Code 的 `~/.claude.json` 按所选宿主注册 `orch mcp --interactive`。支持自定义 CODEX_HOME 和 CLAUDE_CONFIG_DIR。重开会话后通过自然语言使用。
 
 - 「这次先复现再修」由 [orchestrator](skills/orchestrator/SKILL.md) 消费当前经验。「以后修复都先复现」触发 [orchestrator-pack](skills/orchestrator-pack/SKILL.md) 维护长期经验。
 - 首次安装默认复制一份可编辑的 [basic](orchestrator-packs/basic/pack.toml)，可用 `--without-basic` 跳过并记住选择。已有同名用户包优先。首次提供模板后，用户删除或修改的内容在升级时保留。
-- 升级程序后重跑 `orch install`。仅修复系统入口用 `orch install --repair`。遇到本地改动或同名冲突时检查报告的路径。`orch uninstall --host codex` 解除该宿主的托管链接和指引，共享源文件及用户工作库保留。
-- `orch doctor` 核对全局文件、链接和指引。实际模型触发和项目 MCP 连接需在宿主中验证。项目外的 `orch context` 仅返回用户行为规则，项目路径限制在登记后解析。
+- 升级程序后重跑 `orch install`。仅修复系统入口用 `orch install --repair`。遇到本地改动或同名冲突时检查报告的路径。`orch uninstall --host codex` 解除该宿主的托管 MCP、链接和指引，共享源文件及用户工作库保留。
+- `orch doctor` 报告平台、模型宿主、hc 版本与 connect 子命令、目录保护和安装锁，并核对全局文件、链接和指引。在宿主新会话中调用 `get_session` 确认实际连接和项目。项目外的 `orch context` 仅返回用户行为规则，项目路径限制在登记后解析。
 
 ### 用户工作库与项目选择
 
@@ -93,7 +111,7 @@ orch status
 
 ### 项目初始化与原生 Skill
 
-全局安装已提供 basic 时，直接从 `init` 开始。也可以选择在本仓库登记外部来源，替代首次安装时的模板。
+用户级 MCP 安装一次即可在新项目使用。需要显式登记项目或同步包内原生 Skill 时才使用 `init`。也可以选择在本仓库登记外部来源，替代首次安装时的模板。
 
 ```sh
 # 可选，仅在尚无同名用户包时执行
@@ -105,14 +123,11 @@ orch playbook outline basic/bug-fix
 orch playbook node basic/bug-fix 复现
 ```
 
-`init` 登记项目，为指定宿主登记 stdio MCP 服务 `orch`，并同步已启用 Pack 的 Skill。可以只指定一个宿主，重复执行可增加宿主。配置记录当前可执行文件和工作库的绝对路径及项目编号，适合本机使用。已有同名配置不同或 Skill 路径已被占用时会报告冲突。
+`orch init` 仅登记当前目录。指定 `--host codex,claude` 还会登记宿主并同步原生 Skill，分别使用 `.agents/skills/` 与 `.claude/skills/`。共享工作库的新项目通过用户级入口连接。显式 `--db` 指定的独立库继续使用项目级 MCP。
 
-| 宿主 | 项目配置 | 原生 Skill 目录 |
-| --- | --- | --- |
-| Codex | `.codex/config.toml` | `.agents/skills/` |
-| Claude Code | `.mcp.json` | `.claude/skills/` |
+升级后先运行 `orch install` 和 `orch doctor`。旧项目可能有同名 `.codex/config.toml` 或 `.mcp.json` 入口。核对后在项目根执行 `orch init --host codex,claude --migrate-mcp`，只指定已完成用户级安装的宿主。迁移仅移除与当前程序、工作库和项目编号匹配的旧生成项；遇到自定义配置时报告冲突并回滚。重启宿主后核对 `get_session`。
 
-项目根目录的宿主配置包含本机路径及项目编号。迁移到另一台机器时，在目标机器登记项目并核对配置。新开会话时按宿主提示确认项目信任和服务启用。Skill 目录通过软链接关联整个 `skills/<名称>/`，脚本和参考资料随目录一起提供。宿主负责发现及执行。用户级 basic 通过清单默认启用五条 Policy，样本目录保护 Lint 需单独启用。
+新开会话时按宿主提示确认项目信任和服务启用。Skill 目录通过软链接关联整个 `skills/<名称>/`，脚本和参考资料随目录一起提供。宿主负责发现及执行。用户级 basic 通过清单默认启用五条 Policy，样本目录保护 Lint 需单独启用。
 
 - `orch pack add ./my-pack` 登记目录、校验文档并启用。独立 CLI 可直接执行，已指定身份时由 user 管理。托管 Agent 无权修改登记。
 - Role、Playbook 编辑后下次查询直接读取文件，MCP 按需在内存缓存解析结果。已认领角色和已选方法的原文保存在工作记录中，恢复时可用 `get_goal_resources` 读取。
@@ -269,17 +284,37 @@ read_resource({"kind":"playbook","id":"basic/bug-fix","section":"复现"})
 
 ### 使用 MCP 推进工作
 
-普通会话通过环境变量 `ORCH_ACTOR` 传入身份。未指定身份时可查询，写入按当前身份、目标状态和终端凭据校验。示例按新项目编号演示。
+宿主按会话启动 stdio 服务。先核对 `get_session` 中的项目根目录和身份，再用 `get_context` 检查规则。未登记会话可浏览用户资源，查询本身不会登记项目。确认需要追踪工作后，若工作目录就是项目根，首次创建目标会自动登记。若工作目录与期望不符，先调用 `register_project` 指定绝对根路径。已绑定的会话固定项目，换项目请另开会话。
 
-```sh
-orch --as user new A '调查登录超时' '给出复现条件和证据'
-ORCH_ACTOR=A ORCH_TARGET=1 codex
+| 模式 | 权限和用途 |
+| --- | --- |
+| `interactive` | 用户级注册的可信交互会话。用户通过对话决定创建、反馈、暂停或验收。首次认领或恢复后绑定一名承担者，按目标关系处理计划、委托、送审和子目标复查。 |
+| `managed` | 启动进程传入 Ticket 并核对工作库、目标及终端。托管入口使用 `--managed`，缺失或失效凭据时拒绝操作。 |
+| `fixed` | 手动指定 `--as` 或 `ORCH_ACTOR` 的固定身份，沿用原权限。 |
+| `read_only` | 直接运行 `orch mcp` 且未提供身份。仅提供查询工具。 |
+
+`--interactive` 是可信启动选项。服务按工具和目标关系判定执行身份，用户是否明确同意由交互宿主核实。模型调用参数不能切换身份。Agent 业务优先使用 MCP，原有业务 CLI 命令保留兼容，下面的 Shell 示例可用于人工演练。
+
+```text
+get_session({})
+get_context({})
+get_tree({})
+create_goal({"owner":"A","title":"调查登录超时","check":"给出复现条件和证据"})
+claim_goal({"target":1,"session":"当前会话"})
 ```
+
+示例中的编号以实际返回值为准。在普通交互会话中直接承担新工作，可将创建与认领合并为 `start_goal({"goal":{"owner":"A","title":"调查登录超时","check":"给出复现条件和证据"},"session":"当前会话"})`，两条工作事件在同一事务中提交。处于 hc 终端时采用分步认领以关联终端。
 
 A 可以通过 `claim_goal` 认领，传入会话说明 `session` 和可选 `role`。在 hc 终端内 MCP 会尝试自动绑定现场。托管会话启动后已经认领，自动继承身份、目标和绑定凭据。对自己的操作可省略 `target`，对子目标操作使用实际编号。根目标由用户创建和验收。
 
 | 工具 | 功能 |
 | --- | --- |
+| `get_session`、`list_projects`、`register_project` | 查询会话，按权限查看项目或登记根目录 |
+| `start_goal`、`bind_terminal`、`recover_launch` | 交互会话建目标并认领，绑定现有终端，恢复未确认启动 |
+| `notify_agent`、`read_terminal` | 投递提醒，按权限核对终端最近 50 行 |
+| `list_packs`、`get_pack`、`explain_resource` | 查看包、资源位置和覆盖关系 |
+| `manage_pack`、`maintain_playbook` | 用户授权下管理包及单项方法 |
+| `validate_pack`、`diff_pack`、`refresh_pack`、`sync_skills` | 校验与同步，修改用户层显式传 `user: true` |
 | `get_tree`、`get_goal`、`get_history`、`get_goal_resources` | 按身份读取目标树、工作现场、历史、固定快照 |
 | `get_context` | 当前项目的 Policy、Lint 和适用路径 |
 | `list_resources`、`inspect_resources`、`read_resource` | 按需发现、比较和读取 Role、Playbook、Policy |
@@ -309,7 +344,7 @@ orch --as A stop 1 basic/investigation '格式已核实'
 
 | 变化 | 负责的代码 | 核心约束 |
 | --- | --- | --- |
-| 全局入口 | [安装与诊断](src/install.rs)、[文件变更与回滚](src/changes.rs) | 分发系统 Skill、维护宿主指引及链接，首次按选择提供用户模板。项目 MCP 和包内 Skill 由项目初始化管理 |
+| 全局入口 | [安装与诊断](src/install.rs)、[文件变更与回滚](src/changes.rs) | 分发系统 Skill、维护宿主指引及链接，首次按选择提供用户模板。用户 MCP 由全局安装维护，项目初始化负责包内 Skill |
 | 项目与存储 | [项目选择](src/project.rs)、[数据库隔离](src/store/scoped.rs) | 每个连接绑定一个作用域，跨项目总览由用户入口汇总 |
 | 资源优先级 | [解析器](src/pack/resolver.rs)、[方法编辑](src/pack/edit.rs) | 查询按资源选来源，定制和提升由用户显式发起 |
 | 运行配置 | [配置层](src/config.rs)、[宿主选择](src/host.rs) | 合并默认偏好，核对指定宿主、模型和权限能力 |
@@ -323,7 +358,7 @@ orch --as A stop 1 basic/investigation '格式已核实'
 | 本地事务 | [工作库](src/store.rs)、[事件与投影](src/store/events.rs) | 追加事实与更新当前视图同事务提交。兼容旧 events 表，按增量补齐当前视图 |
 | 会话协调 | [runtime.rs](src/runtime.rs) | 先登记唯一启动请求，释放写锁后创建终端，再核对凭据并确认绑定。工作进程核对绑定后认领或恢复 |
 | 消息投递 | [delivery.rs](src/delivery.rs) | 消息按目标暂存，监听终端空闲事件，恢复绑定后补发 |
-| 本地通信 | [rpc.rs](src/rpc.rs) | Unix Socket、JSON-RPC 握手、响应校验与事件订阅 |
+| 本地通信 | [rpc.rs](src/herdr/rpc.rs)、[连接池](src/herdr/pool.rs) | hc connect、JSON-RPC 握手、响应校验与事件订阅 |
 | 终端交互 | [herdr.rs](src/herdr.rs) | 以 hc 实例、终端地址、创建时间及托管标签核实现场 |
 | 运行观察 | [状态解析](src/herdr/observation.rs)、[终端展示](src/live.rs) | Herdr 提供宿主报告，查询模块按身份裁剪，CLI 和 MCP 共用状态语义 |
 | 命令入口 | [main.rs](src/main.rs) | 解析命令、显示结果、加载模板。console 和 CLI 共用写入校验 |
@@ -349,16 +384,16 @@ Herdr 在创建终端时固定 `parent`。父终端退出后子终端继续运�
 
 ### 本地通信与事件订阅
 
-`orch live` 用一条 Unix Socket 连接完成 `hello` 握手和一次 `terminal.list` 批量查询，再按 SQLite 中的关联展示状态。`orch live --watch` 先显示当前快照，再持续输出当前项目关联终端的事件序号、目标、终端地址和事件类型。按 Ctrl+C 结束观察。可在另一窗口退出已绑定的 console，观察 `finished` 事件，再用 `orch show` 核对业务进展。
+`orch live` 用一条 `hc connect` 连接完成 `hello` 握手和一次 `terminal.list` 批量查询，再按 SQLite 中的关联展示状态。`orch live --watch` 先显示当前快照，再持续输出当前项目关联终端的事件序号、目标、终端地址和事件类型。按 Ctrl+C 结束观察。可在另一窗口退出已绑定的 console，观察 `finished` 事件，再用 `orch show` 核对业务进展。
 
-- 订阅按事件更新内存中的终端快照。每条变化显示对应的运行摘要。MCP `get_runtime` 只查询已有 Core，连接不可用时保留工作状态。
-- 地址优先取 `HC_SOCKET`，其次读取 Herdr 配置中的 `socket`，再按 `HC_SESSION`（默认 default）和 XDG 目录定位。可直接传入绝对路径，例如 `HC_SOCKET=/path/to/core.sock orch live`。
-- 连接使用第 1 代 JSON-RPC 2.0 行协议。查询、启动、读屏、提醒和回执恢复直接请求本地 Core。服务未启动时尝试 `hc server start`，交互接管用 `hc attach`。
-- 普通订阅连接专收通知。断线、心跳超时或漏报后按 1 至 8 秒退避重连，读取新快照。重连等待原服务可用。对业务操作的确认仍以工作记录为准，断线期间的逐条事件无法保证补齐。
+- 订阅按事件更新内存中的终端快照。每条变化显示对应的运行摘要。MCP `get_runtime` 在终端连接不可用时保留工作状态。
+- 默认从 PATH 查找 `hc`。可设置 `ORCH_HC` 为其绝对路径。Herdr 解析 `HC_SESSION`、`HC_SOCKET` 和本机配置。连接可能自动启动 Core。显式指定的 Unix Socket 缺失时，后台检查和被动查询直接报告离线。切换会话后重启相应的 MCP 进程。
+- 使用第 1 代 JSON-RPC 行协议。普通调用在同一 orch 进程内复用至多四个代理，交互接管使用 `hc attach`。`live --watch` 独占一个订阅。断线、心跳超时或漏报后按 1 至 8 秒退避重新订阅并刷新快照。
+- 同一工作库和 Core 的待投递目标共享一个按需启动的 Dispatcher，包括不同项目中编号相同的目标。它单独订阅一次事件，限制普通连接最多四条。SQLite 保存消息和确认进度。后台每 500 毫秒补查新任务，终端变空闲后重新核实绑定、暂停状态及待投递内容。进程异常结束后，下一次有效入队、重新绑定或启动可唤醒积压消息。
 
 ### 用真实 herdr-core 终端走一遍
 
-先按上节导入 basic，再在项目根目录执行。需要 `hc` 在 PATH 中，已用 macOS 和 hc 0.1.23 验证。`console` 是交互练习终端，手动扮演 B，无需模型账号。以下按新项目的编号演示，已有数据时用实际返回的编号。
+先按上节导入 basic，再在项目根目录执行。需要 PATH 上的 `hc` 或已配置 `ORCH_HC`，已用 macOS 和 hc 0.1.23 验证。`console` 是交互练习终端，手动扮演 B，无需模型账号。以下按新项目的编号演示，已有数据时用实际返回的编号。
 
 ```sh
 hc -V
@@ -407,7 +442,7 @@ orch --as user accept 1 13 '已复核操作步骤'
 - **启动独立承担者**。对新委托的 G2，用 `orch --as A launch 2 codex --role 核查员` 或 `launch 2 claude` 代替 `console`。使用本机已安装且已登录的 CLI。宿主收到身份、目标、验收要求和数据库操作指引。启动后用 `live`、`read 2` 或 `attach 2` 检查登录和交互提示。
 - **联系上下级**。托管 Agent 可用 `orch send parent '需要旧版样本'` 联系直属上级，或 `orch send 2 '样本已就绪'` 联系直属子目标。手动会话加 `--as B`，有多个可能的来源时用 `orch --as B send parent '消息' --from 2`。消息在接收目标的 `show` 中可查。
 - **提醒**。`feedback`、`reject` 加 `--notify` 提醒负责人，子目标 `submit --notify` 提醒直属上级。也可用 `orch --as user notify 2` 单独提醒。
-- **延迟投递**。消息和提醒先存入 SQLite。按需启动的后台进程等待托管或已绑定的模型终端报告 `idle`，发送时再次检查空闲条件。忙碌、等待授权或状态未知时保留消息。终端退出后，重新 `launch` 或 `bind` 会继续投递。练习用的 console 只接收 `show`。队列清空后进程退出。发送回执丢失时可能重复提醒，实际答复和验收以工作记录为准。
+- **延迟投递**。消息和提醒先存入 SQLite。按需启动的后台进程等待托管或已绑定的模型终端报告 `idle`，发送时再次检查空闲条件。忙碌、等待授权或状态未知时保留消息。终端退出后，重新 `launch` 或 `bind` 会继续投递。练习用的 console 只接收 `show`。队列清空后约 60 秒回收后台进程。发送回执丢失时可能重复提醒，实际答复和验收以工作记录为准。
 - **恢复与隔离**。`tree` 和 `show` 只读工作库。`live` 另查当前 hc 实例。启动时先写入带唯一标识的终端关联，工作进程核实已提交的绑定后认领或恢复。原终端在线时拒绝重复启动。退出后重新 `launch` 会创建新会话，沿用角色并读取工作记录。切换 hc 实例时需先恢复原实例配置。
 
 ### 暂停、继续和更换目标

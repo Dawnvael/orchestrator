@@ -86,7 +86,7 @@ impl Changes {
                 roots.iter().any(|root| path.parent() == Some(root)),
                 "链接已超出项目目录"
             );
-            let matches = fs::read_link(path).as_ref().ok() == Some(source);
+            let matches = crate::platform::link_matches(path, source);
             if desired.get(path).map(|(p, _)| p) == Some(source) && matches {
                 desired.remove(path);
                 continue;
@@ -169,7 +169,7 @@ pub fn migrate(tx: Transaction<'_>, root: &Path, legacy: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn init(db: &mut Connection, hosts: &[String]) -> Result<()> {
+pub fn init(db: &mut Connection, hosts: &[String], migrate: bool) -> Result<()> {
     for name in hosts {
         ensure!(
             crate::host::adapter(name)?.config_path().is_some(),
@@ -191,8 +191,32 @@ pub fn init(db: &mut Connection, hosts: &[String]) -> Result<()> {
         "此工作库已经关联其他项目"
     );
     crate::store::verify_project_root(&tx, &root)?;
+    ensure!(
+        !migrate || scope.home.is_some(),
+        "独立工作库需要项目 MCP 入口"
+    );
+    ensure!(!migrate || !hosts.is_empty(), "迁移需要 --host 指定宿主");
     for host in hosts {
-        configure(&mut changes, host, &root, &args, None)?;
+        if scope.home.is_none() {
+            configure(&mut changes, host, &root, &args, None)?;
+        } else if migrate {
+            let config = crate::host::adapter(host)?
+                .config_path()
+                .context("未知宿主")?;
+            let path = root.join(config);
+            if path.try_exists()? {
+                ensure!(
+                    path.symlink_metadata()?.is_file() && path.canonicalize()? == path,
+                    "配置必须为项目中的普通文件"
+                );
+                let original = fs::read_to_string(&path)?;
+                if let Some(updated) =
+                    crate::install::registration::migrate(host, &original, &args)?
+                {
+                    changes.config(path, updated.into_bytes(), Some(original.into_bytes()))?;
+                }
+            }
+        }
         tx.execute(
             "INSERT OR IGNORE INTO project_hosts VALUES(?,?)",
             (host, root.to_str()),

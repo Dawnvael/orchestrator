@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 
-use std::{env, os::unix::process::CommandExt, path::Path, thread, time::Duration};
+use std::{env, path::Path, thread, time::Duration};
 
 fn check(actor: &Actor, g: &Goal, goals: &Goals) -> Result<()> {
     actor.manage(goals, g)?;
@@ -37,7 +37,7 @@ pub fn bind(
         "目标认领状态已变化"
     );
     ensure!(actor.ticket.is_none(), "托管会话不能自行改绑");
-    let mut rpc = crate::rpc::Rpc::connect(true)?;
+    let mut rpc = herdr::rpc::Rpc::connect(true)?;
     rpc.available(g)?;
     let info = rpc.local_terminal(address)?;
     let mut binding = herdr::binding(&info, &rpc.core, None)?;
@@ -180,7 +180,7 @@ fn start(
         ensure!(old == new, "恢复需沿用原角色")
     }
     let role = previous.or(role).unwrap_or_else(|| "工程师".into());
-    let mut rpc = crate::rpc::Rpc::connect(true)?;
+    let mut rpc = herdr::rpc::Rpc::connect(true)?;
     rpc.available(g)?;
     // The launcher's terminal may belong to the user or to a different goal.
     let parent_binding = before
@@ -293,24 +293,22 @@ fn confirm(store: &mut Store, id: Id, op: &Launch, binding: Binding) -> Result<(
     Ok(())
 }
 
-pub fn recover(store: &mut Store, actor: &Actor, id: Id) -> Result<()> {
+pub fn recover(store: &mut Store, actor: &Actor, id: Id) -> Result<Option<(String, String)>> {
     let op = store.write(|db, goals| {
         actor.manage(goals, goal(goals, id)?)?;
         store::pending(db, id)?.context("没有待确认的启动操作，请使用 live")
     })?;
-    if let Some(binding) = crate::rpc::Rpc::connect(true)?.lookup(&op)? {
+    if let Some(binding) = herdr::rpc::Rpc::connect(true)?.lookup(&op)? {
         let address = binding.address.clone();
         confirm(store, id, &op, binding)?;
-        println!("G{id} · {} {address}", op.host);
-        return Ok(());
+        return Ok(Some((op.host, address)));
     }
     store.write(|db, _| {
         ensure!(store::release(db, id, &op.ticket)?, "启动已由其他会话处理");
         store::workspace::confirm(db, &op.ticket, None)?;
         Ok(())
     })?;
-    println!("未找到对应终端，已作废旧启动凭据，可重新 launch");
-    Ok(())
+    Ok(None)
 }
 
 pub fn worker(
@@ -333,7 +331,7 @@ pub fn worker(
     // If the caller disappeared, reconcile using the label on this very terminal.
     if let Some(op) = store.pending_launch(id)? {
         ensure!(op.ticket == ticket, "启动凭据已失效");
-        let mut rpc = crate::rpc::Rpc::connect(false)?;
+        let mut rpc = herdr::rpc::Rpc::connect(false)?;
         let info = rpc.local_terminal(&address)?;
         let binding = herdr::binding(&info, &rpc.core, Some(&op))?;
         confirm(store, id, &op, binding)?;
@@ -379,17 +377,18 @@ pub fn worker(
     if scope.id > 0 {
         cmd.env("ORCH_PROJECT_ID", scope.id.to_string());
     }
-    Err(cmd
-        .current_dir(&prepared.plan.cwd)
-        .env("ORCH_TICKET", ticket)
-        .env("ORCH_ACTOR", &g.owner)
-        .env("ORCH_TARGET", id.to_string())
-        .env("ORCH_DB", path)
-        .env("ORCH_PROJECT", &prepared.layout.project)
-        .env("ORCH_WORKSPACE", &prepared.layout.root)
-        .env("ORCH_SCRATCH", prepared.layout.scratch())
-        .env("ORCH_RUN", &prepared.layout.run)
-        .args(prepared.plan.args)
-        .exec()
-        .into())
+    crate::herdr::pool::close_idle();
+    crate::platform::foreground(
+        cmd.current_dir(&prepared.plan.cwd)
+            .env("ORCH_MANAGED", "1")
+            .env("ORCH_TICKET", ticket)
+            .env("ORCH_ACTOR", &g.owner)
+            .env("ORCH_TARGET", id.to_string())
+            .env("ORCH_DB", path)
+            .env("ORCH_PROJECT", &prepared.layout.project)
+            .env("ORCH_WORKSPACE", &prepared.layout.root)
+            .env("ORCH_SCRATCH", prepared.layout.scratch())
+            .env("ORCH_RUN", &prepared.layout.run)
+            .args(prepared.plan.args),
+    )
 }

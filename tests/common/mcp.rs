@@ -41,7 +41,7 @@ impl Client {
         writeln!(self.child.stdin.as_mut().unwrap(), "{value}").unwrap();
     }
 
-    fn request(&mut self, method: &str, params: Value) -> Value {
+    pub(super) fn request(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         self.send(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}));
         let mut line = String::new();
@@ -73,7 +73,7 @@ impl Client {
         result["content"][0]["text"].as_str().unwrap().to_owned()
     }
 
-    fn denied(&mut self, name: &str, arguments: Value) {
+    pub(super) fn denied(&mut self, name: &str, arguments: Value) {
         let result = self.request("tools/call", json!({"name":name,"arguments":arguments}));
         assert_eq!(result["isError"], true, "{result}");
     }
@@ -236,9 +236,10 @@ fn work_lifecycle() {
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn mcp_launch_and_bound_identity() {
-    let super::herdr::Core(ref project) = super::herdr::Core(Project::new());
+    let super::Core(ref project) = super::Core(Project::new());
     project.run(&["--as", "user", "new", "A", "review", "proof"]);
     project.run(&["--as", "A", "claim", "1", "parent"]);
     let mut owner = Client::connect(project, "A");
@@ -257,11 +258,31 @@ fn mcp_launch_and_bound_identity() {
     assert!(child.get("foreground").is_none() && child.get("ticket").is_none());
     let db = rusqlite::Connection::open(project.path().join("work.sqlite3")).unwrap();
     let ticket:String=db.query_row("SELECT json_extract(body,'$.terminal.ticket') FROM events WHERE target=2 AND action='claim'",[],|row|row.get(0)).unwrap();
-    let mut command = project.orch(&["mcp"]);
+    let mut command = project.orch(&["mcp", "--interactive"]);
     command
         .env("ORCH_TICKET", ticket)
         .env("HC_TERMINAL_ID", terminal["terminal"].as_str().unwrap());
     let mut worker = Client::start(command);
+    let info = worker.call("get_session", json!({}));
+    assert_eq!(info["mode"], "managed");
+    assert_eq!(info["actor"], "B");
+    let tools = worker.request("tools/list", json!({}));
+    for forbidden in [
+        "register_project",
+        "list_projects",
+        "manage_pack",
+        "create_goal",
+        "pause_goal",
+        "feedback",
+    ] {
+        assert!(
+            !tools["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == forbidden)
+        );
+    }
     assert_eq!(worker.call("get_goal", json!({}))["owner"], "B");
     worker.denied("get_runtime", json!({"target":1}));
     assert_eq!(
@@ -384,9 +405,10 @@ fn partial_projection_and_repeated_selection_preserve_current_versions() {
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn runtime_observes_direct_reports_without_disclosing_terminal_details() {
-    let super::herdr::Core(ref p) = super::herdr::Core(Project::new());
+    let super::Core(ref p) = super::Core(Project::new());
     p.run(&["--as", "user", "new", "A", "root", "proof"]);
     p.run(&["--as", "user", "launch", "1", "console"]);
     p.until(&["read", "1"], "G1 >");
@@ -433,4 +455,50 @@ exec /bin/cat",
     let view = offline.call("get_runtime", json!({"target":1}));
     assert_eq!(view["goals"][1]["state"], "unavailable");
     assert!(!p.path().join("missing.sock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn bad_rpc_id_discards_the_proxy_and_the_next_calls_share_one() {
+    let p = Project::new();
+    p.run(&["--as", "user", "new", "A", "root", "proof"]);
+    let db = rusqlite::Connection::open(p.path().join("work.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE goal_view_v1 SET state=json_set(state,'$.binding',json(?)) WHERE target=1",
+        [json!({"core":"mock","address":"t1","created_ms":42,"host":"existing"}).to_string()],
+    )
+    .unwrap();
+    p.script("proxy",r#"
+echo "$$" >> proxies
+read -r hello
+echo '{"jsonrpc":"2.0","id":1,"result":{"generation":1,"framed":false,"core":{"id":"mock"}}}'
+if [ ! -e failed ]; then
+    touch failed
+    read -r list
+    echo '{"jsonrpc":"2.0","id":99,"result":{}}'
+    read -r unexpected && touch reused_broken
+    exit
+fi
+for id in 2 3; do
+    read -r list
+    echo '{"jsonrpc":"2.0","id":'$id',"result":{"terminals":[{"address":"t1","created_ms":42,"state":"live"}]}}'
+done
+"#);
+    let mut command = p.orch(&["--as", "A", "mcp"]);
+    command
+        .env("ORCH_HC", p.path().join("proxy"))
+        .env_remove("HC_SOCKET");
+    let mut client = Client::start(command);
+    for state in ["unavailable", "live", "live"] {
+        let view = client.call("get_runtime", json!({"target":1}));
+        assert_eq!(view["goals"][0]["state"], state, "{view}");
+    }
+    assert!(!p.path().join("reused_broken").exists());
+    assert_eq!(
+        fs::read_to_string(p.path().join("proxies"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
 }

@@ -1,5 +1,6 @@
 use super::*;
 
+#[derive(Clone)]
 pub struct Actor {
     pub name: String,
     pub ticket: Option<String>,

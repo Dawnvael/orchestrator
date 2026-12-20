@@ -1,3 +1,5 @@
+mod packs;
+mod session;
 use crate::{
     control, delivery,
     pack::service::Index,
@@ -9,6 +11,7 @@ use crate::{
     workflow::record,
 };
 use anyhow::{Context, Result, ensure};
+use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
@@ -17,9 +20,17 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicI64, Ordering},
+};
 use std::{path::PathBuf, sync::Mutex};
 
 struct Server {
+    routes: ToolRouter<Self>,
+    interactive: bool,
+    participant: OnceLock<Actor>,
+    active: AtomicI64,
     store: Mutex<Store>,
     index: Mutex<Index>,
     actor: Option<Actor>,
@@ -52,16 +63,30 @@ impl Server {
     }
 
     fn target(&self, requested: Option<Id>) -> Result<Id> {
-        requested.or(self.target).context("请指定目标编号 target")
+        requested
+            .or(self.default_target())
+            .context("请指定目标编号 target")
     }
 
     fn query(&self, operation: impl FnOnce(&mut Store) -> Result<Value>) -> CallToolResult {
+        self.with_store(|store| {
+            ensure!(
+                !store.scope()?.user(),
+                "当前项目未登记，请先调用 register_project 或 create_goal"
+            );
+            operation(store)
+        })
+    }
+
+    fn with_store(&self, operation: impl FnOnce(&mut Store) -> Result<Value>) -> CallToolResult {
         match self
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("工作库不可用"))
-            .and_then(|mut store| operation(&mut store))
-        {
+            .and_then(|mut store| {
+                self.verify(&store)?;
+                operation(&mut store)
+            }) {
             Ok(value) => CallToolResult::structured(value),
             Err(error) => failure(error),
         }
@@ -83,6 +108,7 @@ impl Server {
                 .store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("工作库不可用"))?;
+            self.verify(&store)?;
             let mut index = self
                 .index
                 .lock()
@@ -102,17 +128,88 @@ impl Server {
         role: Option<String>,
         resume: bool,
     ) -> CallToolResult {
-        if let Some(address) = self.actor.as_ref().and_then(|actor| actor.address.as_ref()) {
-            return self.query(|store| {
-                let id = self.target(requested)?;
-                let context = store.context()?;
-                runtime::bind(store, self.actor()?, id, address, role, Some(resume))?;
+        self.query(|store| {
+            let id = self.target(requested)?;
+            let actor = self.participant_for(store, id)?;
+            let context = store.context()?;
+            let response = if let Some(address) = &actor.address {
+                runtime::bind(store, &actor, id, address, role, Some(resume))?;
                 delivery::kick(store, id);
-                Ok(json!({"target":id,"terminal":address,"context":context}))
-            });
-        }
-        self.change(requested, |store| {
-            workflow::participation(store, session, role, resume)
+                json!({"target":id,"terminal":address,"context":context})
+            } else {
+                let fact = workflow::participation(store, session, role, resume)?;
+                let receipt = record(
+                    store,
+                    &actor,
+                    Change {
+                        target: id,
+                        fact,
+                        notify: true,
+                    },
+                )?;
+                json!({"target":id,"event":receipt.event,"action":receipt.action,"context":context})
+            };
+            self.enroll(actor, id);
+            Ok(response)
+        })
+    }
+
+    fn create(&self, args: NewGoal, claim: Option<(String, Option<String>)>) -> CallToolResult {
+        self.with_store(|store| {
+            let user = self.user()?;
+            ensure!(args.owner != "user", "user 保留给用户");
+            if let Some((session, _)) = &claim {
+                ensure!(
+                    self.interactive && !session.trim().is_empty(),
+                    "需要交互会话说明"
+                );
+                ensure!(
+                    std::env::var_os("HC_TERMINAL_ID").is_none(),
+                    "hc 终端请分步创建和认领"
+                );
+                ensure!(
+                    self.participant.get().is_none_or(|a| a.name == args.owner),
+                    "会话已绑定其他承担者"
+                );
+            }
+            let root = Fact::New {
+                owner: args.owner.clone(),
+                title: args.title,
+                slug: args.slug,
+                check: args.check,
+            };
+            root.validate_content()?;
+            if store.scope()?.user() {
+                crate::project::bind_project(store, None)?;
+            }
+            let context = store.context()?;
+            if let Some((session, role)) = claim {
+                let owner = Actor {
+                    name: args.owner,
+                    ticket: None,
+                    address: None,
+                };
+                let fact = workflow::participation(store, session, role, false)?;
+                let (created, claimed) = store.create_and_claim(user, &owner, root, fact)?;
+                self.enroll(owner, created.target);
+                return Ok(json!({
+                    "target": created.target, "event": created.event,
+                    "claim_event": claimed.event, "claimed": true, "context": context
+                }));
+            }
+            let receipt = record(
+                store,
+                user,
+                Change {
+                    target: 0,
+                    fact: root,
+                    notify: true,
+                },
+            )?;
+            Ok(json!({
+                "target": receipt.target, "event": receipt.event,
+                "action": receipt.action, "context": context
+            }))
         })
     }
 
@@ -122,10 +219,9 @@ impl Server {
         make: impl FnOnce(&Store) -> Result<Fact>,
     ) -> CallToolResult {
         self.query(|store| {
-            let actor = self.actor()?;
             let id = self.target(requested)?;
             let fact = make(store)?;
-            let context = fact.participates().then(|| store.context()).transpose()?;
+            let actor = self.for_change(store, id, &fact)?;
             let Receipt {
                 target,
                 event,
@@ -140,11 +236,7 @@ impl Server {
                     notify: true,
                 },
             )?;
-            let mut response = json!({"target":target,"event":event,"action":action});
-            if let Some(context) = context {
-                response["context"] = json!(context);
-            }
-            Ok(response)
+            Ok(json!({"target":target,"event":event,"action":action}))
         })
     }
 }
@@ -154,12 +246,27 @@ fn failure(error: anyhow::Error) -> CallToolResult {
 }
 
 #[tool_handler(
+    router = self.routes,
     name = "orch",
-    instructions = "先用 get_context 核对当前项目规则。按需比较角色和工作方法。list_resources 发现候选，inspect_resources 批量比较，read_resource 阅读正文或章节。托管会话可省略自己的 target。用 get_runtime 观察自己和直属下级的运行状态。由负责人推进目标、复查直属交付并向上级送审。"
+    instructions = "先用 get_session 核对项目、身份和权限，再用 get_context 查询规则。普通交互会话仅按用户明确决定代办用户操作，认领后以 Owner 身份交付。按需比较角色和工作方法。list_resources 发现候选，inspect_resources 批量比较，read_resource 阅读正文或章节。托管会话可省略自己的 target。用 get_runtime 观察自己和直属下级的运行状态。由负责人推进目标、复查直属交付并向上级送审。"
 )]
 impl ServerHandler for Server {}
 
-pub fn run(mut store: Store, mut actor: Option<Actor>) -> Result<()> {
+pub fn run(
+    mut store: Store,
+    mut actor: Option<Actor>,
+    interactive: bool,
+    managed: bool,
+) -> Result<()> {
+    let has_ticket = std::env::var_os("ORCH_TICKET").is_some();
+    ensure!(
+        !(managed || std::env::var_os("ORCH_MANAGED").is_some()) || has_ticket,
+        "托管会话缺少凭据"
+    );
+    if has_ticket {
+        std::env::var("ORCH_TICKET").context("托管凭据无效")?;
+    }
+
     let mut target = std::env::var("ORCH_TARGET")
         .ok()
         .map(|value| value.parse::<Id>())
@@ -182,6 +289,15 @@ pub fn run(mut store: Store, mut actor: Option<Actor>) -> Result<()> {
                 .is_none_or(|given| given.name == current.owner),
             "托管身份不匹配"
         );
+        if let Ok(address) = std::env::var("HC_TERMINAL_ID") {
+            ensure!(
+                current
+                    .binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.address == address),
+                "托管终端不匹配"
+            );
+        }
         target = Some(id);
         actor = Some(Actor {
             name: current.owner.clone(),
@@ -189,7 +305,24 @@ pub fn run(mut store: Store, mut actor: Option<Actor>) -> Result<()> {
             address: std::env::var("HC_TERMINAL_ID").ok(),
         });
     }
+    let interactive = interactive && actor.is_none() && !has_ticket;
+    if interactive {
+        ensure!(
+            target.is_none() && std::env::var_os("ORCH_RUN").is_none(),
+            "缺少受托身份，不能进入用户会话"
+        );
+        actor = Some(Actor {
+            name: "user".into(),
+            ticket: None,
+            address: None,
+        });
+    }
+    let routes = Server::routes_for(actor.as_ref(), interactive);
     let server = Server {
+        routes,
+        interactive,
+        participant: OnceLock::new(),
+        active: AtomicI64::new(0),
         store: Mutex::new(store),
         index: Mutex::new(Index::default()),
         actor,
@@ -271,6 +404,14 @@ struct NewGoal {
     title: String,
     slug: Option<String>,
     check: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct StartGoal {
+    goal: NewGoal,
+    session: String,
+    role: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -405,7 +546,7 @@ impl Server {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_context(&self) -> CallToolResult {
-        self.query(|store| Ok(serde_json::to_value(store.context()?)?))
+        self.with_store(|store| Ok(serde_json::to_value(store.context()?)?))
     }
 
     #[tool(
@@ -426,7 +567,7 @@ impl Server {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_tree(&self) -> CallToolResult {
-        self.query(|store| {
+        self.with_store(|store| {
             let view = View::load(store, self.actor.as_ref())?;
             let items = view
                 .goals
@@ -442,8 +583,8 @@ impl Server {
                 })
                 .collect::<Vec<_>>();
             Ok(json!({
-                "actor": self.actor.as_ref().map(|actor| &actor.name),
-                "target": self.target, "goals": items
+                "actor": self.participant.get().or(self.actor.as_ref().filter(|_|!self.interactive)).map(|actor| &actor.name),
+                "target": self.default_target(), "goals": items
             }))
         })
     }
@@ -515,18 +656,17 @@ impl Server {
     }
 
     #[tool(
-        description = "用户身份指定根目标、承担者和验收条件。",
-        annotations(read_only_hint = false, open_world_hint = false)
+        description = "按用户明确决定创建根目标。首次使用前核实 get_session 的工作目录，成功后返回项目规则。"
     )]
     fn create_goal(&self, Parameters(args): Parameters<NewGoal>) -> CallToolResult {
-        self.change(Some(0), |_| {
-            Ok(Fact::New {
-                owner: args.owner,
-                title: args.title,
-                slug: args.slug,
-                check: args.check,
-            })
-        })
+        self.create(args, None)
+    }
+
+    #[tool(
+        description = "交互会话按用户决定一次创建并认领根目标。需要自动关联 hc 终端时分步使用 create_goal 和 claim_goal。"
+    )]
+    fn start_goal(&self, Parameters(args): Parameters<StartGoal>) -> CallToolResult {
+        self.create(args.goal, Some((args.session, args.role)))
     }
 
     #[tool(description = "用户暂停目标及未结束的下级，返回终端打断结果。")]
@@ -610,7 +750,7 @@ impl Server {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn list_hosts(&self) -> CallToolResult {
-        self.query(|_| Ok(json!(crate::host::list())))
+        self.with_store(|_| Ok(json!(crate::host::list())))
     }
 
     #[tool(
@@ -689,8 +829,8 @@ impl Server {
         self.query(|store| {
             let target = delivery::send(
                 store,
-                self.actor()?,
-                args.from.or(self.target),
+                self.owner()?,
+                args.from.or(self.default_target()),
                 &args.to,
                 &args.text,
             )?;

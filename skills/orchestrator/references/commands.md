@@ -1,26 +1,22 @@
-# 操作参考
+# 工作操作参考
 
-通过对话获取决定并反馈结果。CLI 的目标和事件编号来自实际输出。用 `orch <子命令> --help` 核对参数。已指定项目时将 `--project 项目` 放在子命令前。
+使用 orch MCP 返回的项目、目标和事件编号。用户通过对话决定根目标及验收结果。会话权限由服务核实，角色和经验只提供工作指导。
 
 ## 建立和接手
 
-- 可信、未绑定身份的本地用户会话可依据用户决定执行 `orch --as user new A '交付内容' '检查条件'`。A 为当前承担者名。用 `orch --as A claim 1 '会话说明'` 认领实际返回的编号。
-- 例子中的 `--as A` 适用于普通本地会话。已绑定身份时沿用原身份，托管启动已认领。需要其他身份的动作由有权会话处理。MCP 写入使用服务绑定身份。
-- `orch tree` 查看委托，`orch show 1` 查看证据、历史和反馈，`orch live` 查询终端。同一承担者中断后使用 `orch --as A resume 1 '新会话'`。对离线的托管下级可由上级重新 launch。
-- `orch --as A use 1 包/方法 '选用原因'` 保存方法快照，`plan 1 '方案'` 记录计划。计划不能改变验收条件。需改版时说明当前能力边界并取得后续决定。
+- `get_session` 返回交互、固定身份、只读或托管模式。核对 `project.root` 和 `project.cwd`。已受托时直接读取 `get_goal`、`get_goal_resources` 和 `get_context`，使用现有身份。只读会话只查询。
+- 可信交互会话可以根据用户决定，调用 `create_goal` 指定 owner、title、check，再用 `claim_goal` 传入 target、session 和可选 role。普通交互会话自行负责时，也可用 `start_goal` 一次创建和认领，传入 goal 对象及 session。hc 终端内分步操作，认领时自动关联现场。
+- 中断后用 `resume` 恢复同一承担者的手动会话。一个交互会话固定一名承担者，多目标操作显式传 target。用 `get_history` 核对历史，用 `get_runtime` 核实终端。需要绑定现有终端时用 `bind_terminal`。
+- 用 `use_playbook` 保存选用理由和快照，`update_plan` 记录方案，`stop_playbook` 停用某项方法。计划变更不能改变验收条件。
 
-## 协作和交付
+## 协作与交付
 
-- 受权的 Owner 可用 `delegate 1 B '交付' '理由' '检查条件'` 建立直属子目标，`launch 2 codex` 启动。用 `send parent '内容'` 或 `send 2 '内容'` 联系上下级。
-- `feedback 2 '内容' --notify` 属于用户动作。负责人用 `reply 2 反馈编号 '答复'` 回复。
-- 负责人用 `submit 2 '结果' '证据' --notify` 送审。直属上级核实后用 `accept 2 送审编号 '复查依据'` 或 `reject 2 送审编号 '未满足项' --notify`。
-- 根目标用同样的送审命令，用户明确决定后由可信用户会话执行 `orch --as user accept 1 送审编号 '决定依据'` 或 reject。先核对当前有效请求。沉默、建议或已过期的决定均不能代替用户验收。
+- 获得授权后用 `delegate` 委托独立结果，`list_hosts` 检查宿主，`launch_agent` 启动或恢复托管目标。启动回执丢失时先用 `recover_launch` 核实。按需使用 `get_workspace`、`read_terminal`。
+- `send_message` 联系 parent 或直属子目标，`notify_agent` 提醒查看记录。用户反馈用 `feedback`，负责人通过 `reply` 答复对应反馈编号。
+- 用 `submit` 提交结果与证据。直属上级复查子目标，用 `get_goal` 核对当前 request 后调用 `accept` 或 `reject`。根目标的验收和退回需用户明确决定。沉默、建议或过期决定不能代替验收。
 
 ## 用户控制
 
-使用有权的用户会话执行下列操作，CLI 加 `orch --as user` 前缀，MCP 需要 user 身份。目标编号来自当前项目。托管会话沿用原凭据。用户在托管会话要求暂停时，立即停止自己当前工作，说明需由用户入口执行的具体命令。
-
-- `pause 1 '调整需求'` 或 `pause_goal` 暂停整棵未结束子树，保存反馈并暂缓投递。查看回执和 `live`，手动会话、共享终端和中断未确认的现场需要另行核对，可重复 pause。
-- `continue 1` 或 `continue_goal` 解除 G1 发起的暂停。用户接管修改后用 `continue 1 --owner-only`，MCP 使用 `owner_only: true`。先由负责人核对现场，再按用户决定继续对应分支。独立暂停的分支须单独继续。托管终端已退出时按原宿主和配置重新启动，配置变化时核实后再 launch。
-- `close 1 '取消原因'` 或 `close_goal` 取消指定目标和未结束的下级。关闭子目标表示用户撤销这项交付要求。保留现有文件。
-- `replace 1 A '新目标' '检查条件' '替代原因'` 或 `replace_goal` 仅用于根目标。核对返回的新编号和旧终端状态。回执丢失时先查原目标的替代关系。
+- 用户要求暂停时优先用 `pause_goal`，核对手动会话、共享终端、在途投递和未确认的中断。托管 Agent 立即停止工作并向用户报告需要由交互入口办理的动作。
+- `continue_goal` 解除指定来源的暂停，`owner_only: true` 仅恢复负责人。其他来源暂停仍然有效。
+- `close_goal` 关闭目标及未结束的下级。`replace_goal` 根据用户决定替代根目标，核对新编号和旧现场。回执丢失时先查原目标的替代关系。

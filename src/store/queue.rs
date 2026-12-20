@@ -37,14 +37,6 @@ impl Store {
         )?)
     }
 
-    pub fn finish_notifications(&self, target: Id) -> Result<()> {
-        self.0.execute(
-            "DELETE FROM deliveries WHERE target=? AND delivered=0 AND message IS NULL",
-            [target],
-        )?;
-        Ok(())
-    }
-
     pub fn batch(&mut self, target: Id, binding: &Binding) -> Result<Option<Batch>> {
         let tx = self.0.transaction()?;
         events::synchronize(&tx)?;
@@ -96,5 +88,72 @@ impl Store {
             (target, last),
         )?;
         Ok(())
+    }
+}
+
+impl Store {
+    /// Enumerate projects with pending rows, including projects created after startup.
+    pub fn pending_scopes(&self) -> Result<Vec<crate::project::Scope>> {
+        let scope = self.scope()?;
+        if scope.home.is_none() {
+            return Ok(vec![scope]);
+        }
+        let mut stmt = self.0.prepare(
+            "SELECT id,root FROM projects WHERE id IN
+             (SELECT DISTINCT project_id FROM scoped_deliveries WHERE delivered=0)",
+        )?;
+        Ok(stmt
+            .query_map([], |row| {
+                Ok(crate::project::Scope {
+                    id: row.get(0)?,
+                    home: scope.home.clone(),
+                    root: Some(row.get::<_, String>(1)?.into()),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn open_existing(path: &Path, scope: &crate::project::Scope) -> Result<Self> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        if scope.home.is_some() {
+            Self::scoped(db, scope)
+        } else {
+            Ok(Self(db))
+        }
+    }
+
+    pub fn pending_bindings(&mut self, core: &str) -> Result<Vec<(Id, Binding)>> {
+        let tx = self.0.transaction()?;
+        events::synchronize(&tx)?;
+        let mut pending = Vec::new();
+        let mut finished = Vec::new();
+        {
+            let mut statement = tx.prepare(
+                "SELECT target, state FROM goal_view_v1
+                 WHERE target IN (SELECT target FROM deliveries WHERE delivered=0)",
+            )?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let target: Id = row.get(0)?;
+                let g: Goal = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+                if g.closed || g.done() {
+                    finished.push(target);
+                } else if !g.paused()
+                    && let Some(binding) = g.binding
+                    && binding.core == core
+                {
+                    pending.push((target, binding));
+                }
+            }
+        }
+        for target in finished {
+            tx.execute(
+                "DELETE FROM deliveries WHERE target=? AND delivered=0 AND message IS NULL",
+                [target],
+            )?;
+        }
+        tx.commit()?;
+        Ok(pending)
     }
 }

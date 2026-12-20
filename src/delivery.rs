@@ -1,14 +1,12 @@
-use crate::{rpc::Rpc, store::Store, work::*};
+pub mod dispatcher;
+use crate::herdr::{AgentState, State};
+use crate::{herdr::rpc::Rpc, platform, store::Store, work::*};
 use anyhow::{Context, Result, ensure};
-use serde_json::json;
 use std::{
     env,
-    fs::File,
-    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
     thread,
-    time::Duration,
 };
 
 pub fn send(
@@ -61,7 +59,6 @@ pub fn notify(store: &mut Store, actor: &Actor, target: Id) -> Result<()> {
         crate::store::enqueue(db, target, None, None)?;
         Ok(())
     })?;
-    println!("G{target} 提醒已保存");
     kick(store, target);
     Ok(())
 }
@@ -74,103 +71,55 @@ pub fn kick(store: &mut Store, target: Id) {
 
 fn spawn(store: &mut Store, target: Id) -> Result<()> {
     let g = store.goal(target)?;
-    if g.closed || g.paused() || !store.pending_messages(target)? || g.binding.is_none() {
+    if !g.running_allowed() || !store.pending_messages(target)? {
         return Ok(());
     }
+    let Some(binding) = &g.binding else {
+        return Ok(());
+    };
+    let core = &binding.core;
     let path = store.path()?;
-    let mut child = Command::new(env::current_exe()?)
+    // Avoid spawning a contender on every enqueue. The winner rechecks the
+    // queue after unlocking, closing the race with a concurrent last enqueue.
+    let Some(lock) = dispatcher::try_lock(path, core)? else {
+        return Ok(());
+    };
+    drop(lock);
+    let mut command = Command::new(env::current_exe()?);
+    command
         .args(store.scope()?.args(Path::new(path))?)
-        .args(["deliver", &target.to_string()])
-        .process_group(0)
+        .args(["dispatcher", core])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    let mut child = platform::background(&mut command)?;
     thread::spawn(move || {
         let _ = child.wait();
     });
     Ok(())
 }
 
-pub fn run(store: &mut Store, target: Id) -> Result<()> {
-    let path = store.path()?.to_owned();
-    let lock = File::options()
-        .create(true)
-        .append(true)
-        .open(format!("{path}.P{}.G{target}.lock", store.scope()?.id))?;
-    if let Err(error) = lock.try_lock() {
-        return match error {
-            std::fs::TryLockError::WouldBlock => Ok(()),
-            std::fs::TryLockError::Error(error) => Err(error.into()),
-        };
-    }
-    let mut delay = 1;
-    while Path::new(&path).exists() {
-        let recipient = store.goal(target)?;
-        if recipient.paused() {
-            drop(lock);
-            kick(store, target);
-            return Ok(());
-        }
-        if recipient.done() || recipient.closed {
-            store.finish_notifications(target)?;
-            return Ok(());
-        }
-        let Some(binding) = &recipient.binding else {
-            return Ok(());
-        };
-        if !store.pending_messages(target)? {
-            drop(lock);
-            kick(store, target);
-            return Ok(());
-        }
-        match deliver(store, target, binding) {
-            Ok(true) => delay = 1,
-            Ok(false) => {
-                drop(lock);
-                if store.goal(target)?.binding != recipient.binding {
-                    kick(store, target);
-                }
-                return Ok(());
-            }
-            Err(_) => {
-                thread::sleep(Duration::from_secs(delay));
-                delay = (delay * 2).min(8);
-            }
-        }
-    }
-    Ok(())
-}
-
 fn deliver(store: &mut Store, target: Id, binding: &Binding) -> Result<bool> {
+    // Use the original per-goal lock during upgrades, alongside the Core lock.
+    let lock = store.operation_lock(&format!("G{target}"))?;
+    lock.try_lock()?;
     let mut rpc = Rpc::connect(false)?;
-    if rpc.core != binding.core {
-        return Ok(false);
-    }
-    let info = rpc.inspect(binding)?;
-    if info["state"] != "live" {
-        return Ok(false);
-    }
     let policy = crate::host::delivery(&binding.host);
-    if policy.requires_idle() && crate::herdr::status(&info) != Some("idle") {
-        let (mut stream, _) = Rpc::connect(false)?.subscribe()?;
-        let current = rpc.inspect(binding)?;
-        if current["state"] == "live" && crate::herdr::status(&current) != Some("idle") {
-            loop {
-                let event = stream.next()?;
-                if event.is_null() || event["terminal"] == binding.address {
-                    break;
-                }
-            }
-        }
-        return Ok(true);
+    let info = rpc.observe(binding)?;
+    if info.state != State::Live
+        || (policy.requires_idle() && info.status != Some(AgentState::Idle))
+    {
+        return Ok(false);
     }
     // Never hold this guard while waiting for idle. A pause can interrupt that wait.
     let guard = store.operation_lock(&format!("G{target}.send"))?;
     guard.lock_shared()?;
     let Some(batch) = store.batch(target, binding)? else {
-        return Ok(true);
+        return Ok(false);
     };
+    if batch.last == 0 {
+        return Ok(false);
+    }
     let mut lines = batch.lines;
     if batch.resume {
         lines.insert(0, format!("G{target} 已恢复。先核对当前目标、现场修改、下级状态和暂停期间的反馈，再继续有效工作。"));
@@ -179,11 +128,7 @@ fn deliver(store: &mut Store, target: Id, binding: &Binding) -> Result<bool> {
         lines.push(format!("请查看 G{target} 的工作记录，处理反馈和直属送审。"));
     }
     if !lines.is_empty() {
-        let mut params = json!({"terminal":binding.address,"text":policy.render(&lines)});
-        if policy.requires_idle() {
-            params["if"] = json!("idle");
-        }
-        rpc.call("terminal.send", params)?;
+        rpc.send_input(binding, policy.render(&lines), policy.requires_idle())?;
     }
     store.delivered(target, batch.last)?;
     Ok(true)

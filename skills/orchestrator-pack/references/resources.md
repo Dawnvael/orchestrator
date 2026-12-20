@@ -1,6 +1,6 @@
 # 资源维护
 
-`orch pack list --user` 查询用户来源。用 `orch playbook explain 包/方法` 核对覆盖和实际文件路径，role、policy、skill 也支持 explain。自动发现目录为用户工作目录的 packs/ 和项目的 .orchestrator/packs/。用 `orch pack init 路径` 创建新包骨架，检查 pack.toml 中包名、版本和 schema。
+先用 `list_packs` 查看两层来源，再用 `get_pack` 查询清单。用 `explain_resource` 核对 role、playbook、policy、skill 或 lint 的实际生效路径和哈希。自动发现用户与项目 packs 目录下的资源包。用宿主文件工具编辑用户授权的具体文件。
 
 | 相对路径 | 用途 |
 | --- | --- |
@@ -12,6 +12,7 @@
 
 Markdown 可用 YAML 头部的 description 提供摘要。包内相对链接引用同包资源。用户包清单 [pack] 的 default_policies 数组列出本包默认启用的 Policy 短名，用户或项目配置的 [policies].disabled 用 包/名称 排除。项目同名资源覆盖用户版本。
 
-- 仅改当前项目的方法可用 `orch --as user playbook customize 包/方法`。用 `orch playbook diff 包/方法` 检查差异。提升到用户级用 `orch --as user playbook promote 包/方法`，覆盖已有内容需要 --expected 和原内容哈希。
-- 用 `orch pack validate 路径` 校验项目合并引用，独立用户包加 --user。已登记的外部包用 `orch pack diff 包名` 和 `orch pack refresh 包名`，用户级加 --user。
-- 自动发现的包直接编辑实际来源。原生技能变化后在受影响的已初始化项目执行 `orch --as user pack sync`。用 explain、show 和 context 核对实际生效内容。
+- `manage_pack` 的 init、add 接受绝对 path，enable、disable、remove 接受 name。修改用户层明确传 `user: true`。解除登记后自动发现仍可能生效，需要停用时用 disable。
+- `maintain_playbook` 通过 customize 建立项目覆盖，diff 比较两层，promote 提升至用户层。覆盖用户定义前先核对来源与哈希，将原哈希作为 expected 传入。
+- `validate_pack` 校验包目录；用户层独立校验传 `user: true`。登记包用 `diff_pack` 查看变化，确认后用 `refresh_pack` 刷新。
+- 新增、删除原生 Skill 或修改筛选后，在受影响的已初始化项目调用 `sync_skills`。最后用 `explain_resource` 和 `get_context` 核对实际生效内容。遇到权限错误时报告给用户，禁止通过 CLI 切换身份。

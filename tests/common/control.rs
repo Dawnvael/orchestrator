@@ -1,4 +1,6 @@
-use super::{Project, herdr::Core, mcp::Client, output};
+#[cfg(unix)]
+use super::{Core, output};
+use super::{Project, mcp::Client};
 use serde_json::json;
 
 fn tree(p: &Project) {
@@ -92,6 +94,7 @@ fn replacement_is_atomic_and_retains_completed_children() {
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn interrupt_holds_queued_input_until_continue() {
     let Core(ref p) = Core(Project::new());
@@ -128,6 +131,7 @@ cat > received
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn continue_relaunches_an_exited_managed_owner() {
     let Core(ref p) = Core(Project::new());
@@ -145,6 +149,7 @@ fn continue_relaunches_an_exited_managed_owner() {
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn pausing_a_shared_terminal_preserves_the_other_active_goal() {
     let Core(ref p) = Core(Project::new());

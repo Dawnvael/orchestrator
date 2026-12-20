@@ -5,8 +5,10 @@ use tempfile::TempDir;
 
 #[path = "common/control.rs"]
 mod control;
+#[cfg(unix)]
 #[path = "common/herdr.rs"]
 mod herdr;
+#[cfg(unix)]
 #[path = "common/hosts.rs"]
 mod hosts;
 #[path = "common/mcp.rs"]
@@ -18,10 +20,17 @@ mod projects;
 
 #[path = "common/reliability.rs"]
 mod reliability;
+#[cfg(unix)]
 #[path = "common/workspaces.rs"]
 mod workspaces;
 
 struct Project(TempDir);
+struct Core(Project);
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.0.command("hc").args(["server", "stop"]).output();
+    }
+}
 
 impl Project {
     fn new() -> Self {
@@ -41,11 +50,14 @@ impl Project {
         let mut cmd = Command::new(program);
         cmd.current_dir(self.path())
             .env("HC_SESSION", self.path().file_name().unwrap())
-            .env("HC_SOCKET", self.path().join("h.sock"))
+            .env_remove("HC_SOCKET")
+            .env_remove("ORCH_HC")
             .env_remove("HC_TERMINAL_ID")
             .env_remove("ORCH_ACTOR")
             .env_remove("ORCH_TARGET")
             .env_remove("ORCH_TICKET");
+        #[cfg(unix)]
+        cmd.env("HC_SOCKET", self.path().join("h.sock"));
         for key in [
             "XDG_STATE_HOME",
             "XDG_DATA_HOME",

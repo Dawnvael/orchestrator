@@ -1,12 +1,42 @@
 use super::*;
-const FORWARD: [&str; 6] = [
+const FORWARD: [&str; 7] = [
     "ORCH_TICKET",
     "ORCH_ACTOR",
     "ORCH_TARGET",
     "HC_TERMINAL_ID",
     "HC_SOCKET",
+    "ORCH_HC",
     "HC_SESSION",
 ];
+
+pub(crate) fn mcp_entry(args: &[String], legacy: bool) -> Result<toml::Table> {
+    let mut entry = toml::Table::new();
+    entry.insert(
+        "command".into(),
+        toml::Value::try_from(env::current_exe()?)?,
+    );
+    entry.insert("args".into(), toml::Value::try_from(args)?);
+    let mut forward = FORWARD.to_vec();
+    if legacy {
+        forward.retain(|key| *key != "ORCH_HC");
+    }
+    if args
+        .iter()
+        .any(|a| matches!(a.as_str(), "--managed" | "--interactive"))
+    {
+        forward.extend([
+            "ORCH_MANAGED",
+            "ORCH_HOME",
+            "ORCH_PROJECT_ID",
+            "ORCH_DB",
+            "ORCH_RUN",
+        ]);
+    } else if args.iter().any(|a| a == "--project") {
+        forward.extend(["ORCH_PROJECT_ID", "ORCH_DB"]);
+    }
+    entry.insert("env_vars".into(), toml::Value::try_from(forward)?);
+    Ok(entry)
+}
 
 pub struct Codex;
 
@@ -36,17 +66,7 @@ impl HostAdapter for Codex {
         previous: Option<&[String]>,
     ) -> Result<Option<String>> {
         let config = original.parse::<toml::Table>()?;
-        let mut entry = toml::Table::new();
-        entry.insert(
-            "command".into(),
-            toml::Value::try_from(env::current_exe()?)?,
-        );
-        entry.insert("args".into(), toml::Value::try_from(args)?);
-        let mut forward = FORWARD.to_vec();
-        if args.iter().any(|a| a == "--project") {
-            forward.extend(["ORCH_PROJECT_ID", "ORCH_DB"]);
-        }
-        entry.insert("env_vars".into(), toml::Value::try_from(forward)?);
+        let entry = mcp_entry(args, false)?;
         if let Some(current) = config
             .get("mcp_servers")
             .and_then(|servers| servers.get("orch"))
@@ -54,8 +74,18 @@ impl HostAdapter for Codex {
             if current.as_table() == Some(&entry) {
                 return Ok(None);
             }
-            let old = previous.context("已有其他 orch 配置")?;
-            let block = self.merge_config("", old, None)?.context("旧配置无效")?;
+            let old = previous.unwrap_or(args);
+            let render = |legacy| -> Result<String> {
+                Ok(format!(
+                    "\n[mcp_servers.orch]\n{}",
+                    toml::to_string(&mcp_entry(old, legacy)?)?
+                ))
+            };
+            let mut block = render(false)?;
+            if !original.contains(&block) {
+                // Earlier installations predate the explicit hc executable override.
+                block = render(true)?;
+            }
             ensure!(original.contains(&block), "已有其他 orch 配置");
             let updated = original.replacen(
                 &block,
@@ -79,7 +109,13 @@ impl HostAdapter for Codex {
     fn prepare(&self, spec: &AgentSpec, layout: &Layout) -> Result<LaunchPlan> {
         let mut plan = LaunchPlan::new(spec, layout);
         let mut mcp_args = spec.db_args.clone();
-        mcp_args.push("mcp".into());
+        mcp_args.extend(["mcp".into(), "--managed".into()]);
+        // Pin managed credentials even in project mode with a user-level MCP server.
+        let entry = mcp_entry(&mcp_args, false)?;
+        for (key, value) in &entry {
+            plan.args
+                .extend(["-c".into(), format!("mcp_servers.orch.{key}={value}")]);
+        }
         let mut config = toml::Table::new();
         plan.files
             .insert("AGENTS.md".into(), spec.instructions.clone());
@@ -126,4 +162,22 @@ impl HostAdapter for Codex {
         }
         Ok(plan)
     }
+}
+
+#[test]
+fn migrate_generated_hc_environment_only() -> Result<()> {
+    let args = vec!["mcp".to_owned()];
+    let old = format!(
+        "# user\n\n[mcp_servers.orch]\n{}",
+        toml::to_string(&mcp_entry(&args, true)?)?
+    );
+    let updated = Codex.merge_config(&old, &args, None)?.unwrap();
+    assert!(updated.starts_with("# user") && updated.contains("ORCH_HC"));
+    assert!(Codex.merge_config(&updated, &args, None)?.is_none());
+    assert!(
+        Codex
+            .merge_config(&old.replace("HC_SOCKET", "CUSTOM"), &args, None)
+            .is_err()
+    );
+    Ok(())
 }

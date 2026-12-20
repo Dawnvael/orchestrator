@@ -1,7 +1,7 @@
 use crate::{pack, store::Store, work::Actor};
 use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
-use std::{ffi::OsString, os::unix::process::CommandExt};
+use std::ffi::OsString;
 
 #[derive(Subcommand)]
 pub enum RuleAction {
@@ -72,7 +72,7 @@ pub fn lint(store: &mut Store, actor: Option<&Actor>, action: LintAction) -> Res
                 );
             }
             let mut child = crate::lint::command(&context, &command[0])?;
-            Err(child.args(&command[1..]).exec().into())
+            crate::platform::foreground(child.args(&command[1..]))
         }
     }
 }

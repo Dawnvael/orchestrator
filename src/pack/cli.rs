@@ -123,19 +123,7 @@ pub fn manage(
     }
     match action {
         Init { path } => {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .context("缺少包名")?;
-            valid(name)?;
-            fs::create_dir(&path)?;
-            fs::write(
-                path.join("pack.toml"),
-                format!("[pack]\nname = \"{name}\"\nversion = \"0.1.0\"\nschema = 1\n"),
-            )?;
-            for dir in ["roles", "playbooks", "skills", "policies", "lints"] {
-                fs::create_dir(path.join(dir))?;
-            }
+            maintenance::init(&path)?;
             println!("请添加角色、方法、技能、规则或限制后导入");
         }
         Validate { path } => {
@@ -144,21 +132,7 @@ pub fn manage(
             println!("{} · {} 项资源，校验通过", c.meta.name, c.entries.len());
         }
         Add { path, .. } => {
-            let path = path.canonicalize()?;
-            let c = load(&path)?;
-            resolver::validate(db, &c)?;
-            let own = if crate::store::scope(db)?.user() {
-                resolver::USER
-            } else {
-                resolver::PROJECT
-            };
-            ensure!(
-                !resolver::sources(db)?
-                    .iter()
-                    .any(|p| p.scope == own && p.name == c.meta.name && p.path != path),
-                "作用域内 Pack 重名"
-            );
-            repository::add(db, &path, &c)?;
+            let c = maintenance::add(db, &path)?;
             display(&installed(db, &c.meta.name)?);
         }
         List => {
@@ -207,46 +181,23 @@ pub fn manage(
             ensure!(found, "找不到资源包 {name}");
         }
         Diff { ref name } | Refresh { ref name } => {
-            let old = installed(db, name)?;
-            let new = load_kind(&old.path, None)?;
-            resolver::validate(db, &new)?;
-            ensure!(&new.meta.name == name, "包名已变化，请另行导入");
-            let baseline = if old.catalog.indexed {
-                old.catalog.clone()
-            } else {
-                repository::fingerprints(&old.catalog)
-            };
-            let latest = repository::fingerprints(&new);
-            let body = serde_json::to_string(&latest)?;
-            let revision = hash(&body);
-            if revision == old.revision {
-                println!("无变化");
-            } else {
+            let refresh = matches!(action, Refresh { .. });
+            let report = maintenance::diff(db, name, refresh)?;
+            if report.changed {
                 println!(
                     "{} @ {} → {} · {}",
                     name,
-                    old.catalog.meta.version,
-                    new.meta.version,
-                    &revision[..12]
+                    report.previous,
+                    report.version,
+                    &report.revision[..12]
                 );
-                for (key, value) in &latest.entries {
-                    match baseline.entries.get(key) {
-                        None => println!("+ {key}"),
-                        Some(previous) if previous != value => println!("~ {key}"),
-                        _ => {}
-                    }
+                for change in report.changes {
+                    println!("{change}");
                 }
-                for key in old
-                    .catalog
-                    .entries
-                    .keys()
-                    .filter(|k| !new.entries.contains_key(*k))
-                {
-                    println!("- {key}");
-                }
+            } else {
+                println!("无变化");
             }
-            if matches!(action, Refresh { .. }) {
-                repository::refresh(db, name, &old, &revision, &body)?;
+            if refresh {
                 println!("刷新成功");
             }
         }
@@ -313,13 +264,26 @@ pub fn playbook(
 ) -> Result<()> {
     let (reference, revision, node) = match action {
         PlaybookBrowse::Customize { reference } => {
-            return super::edit::copy(catalog.0, actor, &reference, false, None);
+            println!(
+                "{}",
+                super::edit::copy(catalog.0, actor, &reference, false, None)?.display()
+            );
+            return Ok(());
         }
         PlaybookBrowse::Promote {
             reference,
             expected,
-        } => return super::edit::copy(catalog.0, actor, &reference, true, expected),
-        PlaybookBrowse::Diff { reference } => return super::edit::diff(catalog.0, &reference),
+        } => {
+            println!(
+                "{}",
+                super::edit::copy(catalog.0, actor, &reference, true, expected)?.display()
+            );
+            return Ok(());
+        }
+        PlaybookBrowse::Diff { reference } => {
+            print!("{}", super::edit::diff(catalog.0, &reference)?);
+            return Ok(());
+        }
         PlaybookBrowse::Common(action) => return browse(catalog, "playbook", action),
         PlaybookBrowse::Outline {
             reference,

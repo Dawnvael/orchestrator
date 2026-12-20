@@ -82,6 +82,18 @@ impl Store {
         scope(&self.0)
     }
 
+    pub fn project_name(&self) -> Result<Option<String>> {
+        let scope = self.scope()?;
+        if scope.id == 0 {
+            return Ok(None);
+        }
+        Ok(Some(self.0.query_row(
+            "SELECT name FROM projects WHERE id=?",
+            [scope.id],
+            |row| row.get(0),
+        )?))
+    }
+
     pub fn verify_ticket(&self) -> Result<()> {
         let ticket = std::env::var("ORCH_TICKET")?;
         let valid:bool=self.0.query_row(
@@ -96,8 +108,8 @@ impl Store {
         crate::pack::CatalogReader::new(&self.0)
     }
 
-    pub fn init_hosts(&mut self, hosts: &[String]) -> Result<()> {
-        crate::pack::hosts::init(&mut self.0, hosts)
+    pub fn init_hosts(&mut self, hosts: &[String], migrate: bool) -> Result<()> {
+        crate::pack::hosts::init(&mut self.0, hosts, migrate)
     }
 
     pub fn path(&self) -> Result<&str> {

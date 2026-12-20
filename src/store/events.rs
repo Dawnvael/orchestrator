@@ -168,25 +168,67 @@ impl Store {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         synchronize(&tx)?;
-        let Decision {
-            target,
-            current,
-            fact,
-            recipient,
-        } = change.decide(&tx, actor)?;
-        check_resources(&tx, target, &fact)?;
-        let (event, action) = append_to(&tx, &actor.name, target, current, fact)?;
-        if let Some(dest) = recipient.filter(|id| *id != 0) {
-            enqueue(&tx, dest, None, Some(event))?;
-        }
+        let receipt = apply_change(&tx, actor, change)?;
         tx.commit()?;
-        Ok(Receipt {
-            target,
-            event,
-            action,
-            recipient,
-        })
+        Ok(receipt)
     }
+
+    pub fn create_and_claim(
+        &mut self,
+        user: &Actor,
+        owner: &Actor,
+        root: Fact,
+        claim: Fact,
+    ) -> Result<(Receipt, Receipt)> {
+        ensure!(
+            matches!(root, Fact::New { .. }) && matches!(claim, Fact::Claim(_)),
+            "需要根目标和认领信息"
+        );
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        synchronize(&tx)?;
+        let created = apply_change(
+            &tx,
+            user,
+            Change {
+                target: 0,
+                fact: root,
+                notify: false,
+            },
+        )?;
+        let claimed = apply_change(
+            &tx,
+            owner,
+            Change {
+                target: created.target,
+                fact: claim,
+                notify: false,
+            },
+        )?;
+        tx.commit()?;
+        Ok((created, claimed))
+    }
+}
+
+fn apply_change(tx: &rusqlite::Transaction<'_>, actor: &Actor, change: Change) -> Result<Receipt> {
+    let Decision {
+        target,
+        current,
+        fact,
+        recipient,
+    } = change.decide(tx, actor)?;
+    check_resources(tx, target, &fact)?;
+    let (event, action) = append_to(tx, &actor.name, target, current, fact)?;
+    if let Some(dest) = recipient.filter(|id| *id != 0) {
+        enqueue(tx, dest, None, Some(event))?;
+    }
+    Ok(Receipt {
+        target,
+        event,
+        action,
+        recipient,
+    })
 }
 
 #[cfg(test)]

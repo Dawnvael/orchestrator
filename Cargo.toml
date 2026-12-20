@@ -18,6 +18,12 @@ wait-timeout = "0.2"
 toml = "0.9"
 tokio = { version = "1", features = ["rt"] }
 
-[dev-dependencies]
+[target.'cfg(windows)'.dependencies]
+junction = "1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.30", features = ["term", "poll"] }
+
+[dev-dependencies]
 tempfile = "3"
