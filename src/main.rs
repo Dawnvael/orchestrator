@@ -38,6 +38,11 @@ use std::{
 use store::Store;
 use work::*;
 
+fn fingerprint(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(text))
+}
+
 #[derive(Parser)]
 #[command(
     version,
@@ -75,12 +80,15 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// 打开本机只读追踪界面，按需启动用户级后端
+    /// 打开本机追踪界面，按需启动用户级后端
     Track {
         /// 选择登记的项目编号、名称或根目录
         #[arg(long)]
         project: Option<String>,
-        /// 首次启动时指定 Web 端口，默认由系统分配
+        /// 打开指定目标
+        #[arg(long)]
+        target: Option<Id>,
+        /// Web 端口，默认工作库优先使用 18766
         #[arg(long, default_value_t = 0)]
         port: u16,
         /// 仅打印访问地址
@@ -107,6 +115,8 @@ enum Command {
     },
     /// 前台运行用户级 MCP 和 Web 服务，或管理已有实例
     Serve {
+        #[arg(long, hide = true, conflicts_with = "web_port")]
+        login: bool,
         /// 前台启动或重启时指定 Web 端口
         #[arg(long, global = true)]
         web_port: Option<u16>,
@@ -474,7 +484,10 @@ fn mutate(store: &mut Store, actor: &Actor, cmd: Command) -> Result<()> {
             target,
             path,
             reason,
-        } => (target, Fact::Select(workflow::method(store, path, reason)?)),
+        } => (
+            target,
+            Fact::Select(pack::cli_method(store.catalog(), path, reason)?),
+        ),
         Stop {
             target,
             path,
@@ -482,7 +495,7 @@ fn mutate(store: &mut Store, actor: &Actor, cmd: Command) -> Result<()> {
         } => (
             target,
             Fact::Stop {
-                path: workflow::method_id(path),
+                path: pack::cli_method_id(path),
                 reason,
             },
         ),
@@ -634,6 +647,29 @@ fn main() -> Result<()> {
 }
 
 fn run_cli() -> Result<()> {
+    let mut args = env::args_os().skip(1);
+    let first = args.next();
+    if first.is_none()
+        || (args.next().is_none() && first.is_some_and(|a| a == "-h" || a == "--help"))
+    {
+        println!(
+            "Orchestrator · 多 Agent 工作追踪
+
+  orch install    安装或更新
+  orch doctor     检查环境
+
+在 Agent 对话中发起或继续工作，在浏览器查看目标图。
+
+  查看工作    status · tree · live · show · track
+  执行现场    host · workspace · attach · read · bind · launch · recover
+  工作控制    pause · continue · close · replace
+  项目资源    project · init · pack · role · playbook · policy · skill · lint · context
+  服务维护    serve · mcp · uninstall
+
+运行 orch help 查看完整命令，或 orch <命令> --help 查看用法。"
+        );
+        return Ok(());
+    }
     let cli = Cli::parse();
     if let Command::Headers {
         home,
@@ -647,6 +683,7 @@ fn run_cli() -> Result<()> {
         project,
         port,
         no_open,
+        target,
     } = cli.command
     {
         ensure!(
@@ -657,13 +694,28 @@ fn run_cli() -> Result<()> {
             cli.project.is_none() || project.is_none(),
             "请只指定一次 --project"
         );
-        return service::track(cli.db.as_deref(), cli.project.or(project), port, no_open);
+        return service::track(
+            cli.db.as_deref(),
+            cli.project.or(project),
+            port,
+            no_open,
+            target,
+        );
     }
-    if let Command::Serve { action, web_port } = cli.command {
+    if let Command::Serve {
+        action,
+        web_port,
+        login,
+    } = cli.command
+    {
         ensure!(
             cli.project.is_none() && cli.db.is_none() && cli.actor.is_none(),
             "serve 使用用户工作库"
         );
+        if login {
+            ensure!(action.is_none(), "登录任务仅用于启动服务");
+            return service::manager::login();
+        }
         return service::run(action, web_port);
     }
     if matches!(cli.command, Command::Demo) {
@@ -725,10 +777,12 @@ fn run_cli() -> Result<()> {
         Command::Playbook { action } => {
             return pack::playbook(store.catalog(), action, actor.as_ref());
         }
-        Command::Role { action } => return pack::browse(store.catalog(), "role", action),
-        Command::Skill { action } => return pack::browse(store.catalog(), "skill", action),
+        Command::Role { action } => return pack::browse(store.catalog(), pack::Kind::Role, action),
+        Command::Skill { action } => {
+            return pack::browse(store.catalog(), pack::Kind::Skill, action);
+        }
         Command::Policy { action } => {
-            return rules_cli::manage(&mut store, actor.as_ref(), "policy", action);
+            return rules_cli::manage(&mut store, actor.as_ref(), pack::Kind::Policy, action);
         }
         Command::Lint { action } => return rules_cli::lint(&mut store, actor.as_ref(), action),
         Command::Context => {
@@ -749,7 +803,7 @@ fn run_cli() -> Result<()> {
                 None
             };
             if goals.is_empty() {
-                println!("尚无目标，执行 orch new -h")
+                println!("尚无目标，在 Agent 对话中说明希望完成的工作即可")
             }
             tree(&view, 0, "", core.as_ref());
             return Ok(());

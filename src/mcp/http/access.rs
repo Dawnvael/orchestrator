@@ -29,7 +29,7 @@ pub(crate) fn secret(home: &Path) -> Result<String> {
 
 pub fn helper(home: &Path, port: u16, managed: bool) -> Result<String> {
     fn quote(path: &Path) -> Result<String> {
-        let text = path.to_str().context("路径无效")?;
+        let text = platform::external_path(path).to_str().context("路径无效")?;
         #[cfg(windows)]
         {
             ensure!(
@@ -55,7 +55,7 @@ pub fn helper(home: &Path, port: u16, managed: bool) -> Result<String> {
 pub(super) fn herdr_endpoint() -> String {
     let socket = env::var("HC_SOCKET").unwrap_or_default();
     let session = env::var("HC_SESSION").unwrap_or_default();
-    crate::pack::hash(&format!("{socket}\0{session}"))
+    crate::fingerprint(&format!("{socket}\0{session}"))
 }
 
 pub fn headers(home: Option<PathBuf>, requested: Option<u16>, managed: bool) -> Result<()> {

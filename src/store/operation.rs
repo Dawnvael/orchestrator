@@ -21,8 +21,8 @@ pub(crate) fn once<T: Serialize + DeserializeOwned>(
     ensure!(!db.is_autocommit(), "操作回执需要写事务");
     let project = scope(db)?.id;
     // A later managed run with the same owner must not inherit the old run's replies.
-    let caller = crate::pack::hash(&serde_json::to_string(&(&actor.name, &actor.ticket))?);
-    let fingerprint = crate::pack::hash(&serde_json::to_string(request)?);
+    let caller = crate::fingerprint(&serde_json::to_string(&(&actor.name, &actor.ticket))?);
+    let fingerprint = crate::fingerprint(&serde_json::to_string(request)?);
     let prior: Option<(String, String)> = db
         .query_row(
             "SELECT request_hash,result FROM operation_receipts

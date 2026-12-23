@@ -1,29 +1,10 @@
-use super::resource::Resource;
-use super::{compiler, hash, resolver};
+use super::{
+    CatalogReader, Inspection, Kind, Resource, ResourceRef, Summary, compiler, hash, resolver,
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 
 use std::collections::BTreeMap;
-
-#[derive(Default, clap::Args)]
-pub struct Filter {
-    #[arg(long)]
-    pub pack: Option<String>,
-    #[arg(long)]
-    pub filter: Option<String>,
-    #[arg(long)]
-    pub offset: Option<usize>,
-    #[arg(long)]
-    pub limit: Option<usize>,
-}
-
-pub struct Summary {
-    pub id: String,
-    pub source: String,
-    pub title: String,
-    pub description: String,
-    pub pack_version: String,
-}
 
 #[derive(Default)]
 pub struct Index {
@@ -54,13 +35,27 @@ impl Index {
         Ok(&self.documents[&lookup].1)
     }
 
-    pub fn list(&mut self, catalog: super::CatalogReader<'_>, kind: &str) -> Result<Vec<Summary>> {
-        let db = catalog.0;
+    pub fn section(&mut self, kind: Kind, resource: &Resource, selector: &str) -> Result<String> {
+        let (pack, key) = key(kind.as_str(), &resource.reference)?;
+        let document = self.document(pack, &key, &resource.content)?;
+        let selected = &document.sections[select(document, selector)?];
+        Ok(format!(
+            "## {}\n\n{}",
+            selected.title,
+            resource.content[selected.range.clone()].trim()
+        ))
+    }
+}
+
+impl CatalogReader<'_> {
+    pub fn discover(self, kind: Kind, index: &mut Index) -> Result<Vec<Summary>> {
         let mut items = Vec::new();
-        for (id, (source, raw)) in resolver::effective(db, kind)? {
-            let (pack, key) = key(kind, &id)?;
-            let document = self.document(pack, &key, &raw)?;
+        let sources = resolver::sources(self.0)?;
+        for (id, (source, raw)) in resolver::effective(&sources, kind.as_str())? {
+            let (pack, key) = key(kind.as_str(), &id)?;
+            let document = index.document(pack, &key, &raw)?;
             items.push(Summary {
+                kind,
                 id,
                 source: source.scope.into(),
                 title: document.title.clone(),
@@ -71,51 +66,39 @@ impl Index {
         Ok(items)
     }
 
-    pub fn inspect(
-        &mut self,
-        catalog: super::CatalogReader<'_>,
-        kind: &str,
-        ids: &[String],
-    ) -> Result<String> {
-        ensure!(!ids.is_empty(), "请指定至少一项资源");
-
-        let mut output = Vec::new();
-        for id in ids {
-            let (pack, key) = key(kind, id)?;
-            let resource = catalog.resolve(kind, id)?;
-            let document = self.document(pack, &key, &resource.content)?;
-            let mut lines = vec![format!("## {id} · {}", document.title)];
-            if !document.description.is_empty() {
-                lines.push(document.description.clone());
-            }
-            for (index, section) in document.sections.iter().enumerate() {
-                lines.push(format!("{}. {}", index + 1, section.title));
-            }
-            output.push(lines.join("\n"));
-        }
-        Ok(output.join("\n\n"))
+    pub fn resolve(self, reference: ResourceRef<'_>) -> Result<Resource> {
+        read(self.0, reference, None)
     }
 
-    pub fn markdown(
-        &mut self,
-        catalog: super::CatalogReader<'_>,
-        kind: &str,
-        id: &str,
-        section: Option<&str>,
-    ) -> Result<String> {
-        let resource = catalog.resolve(kind, id)?;
-        let Some(selector) = section else {
-            return Ok(resource.content);
-        };
-        let (pack, key) = key(kind, id)?;
-        let document = self.document(pack, &key, &resource.content)?;
-        let index = select(document, selector)?;
-        let selected = &document.sections[index];
-        Ok(format!(
-            "## {}\n\n{}",
-            selected.title,
-            resource.content[selected.range.clone()].trim()
-        ))
+    // Legacy launch plans may carry a free-form role label instead of a resource ID.
+    pub fn launch_role(self, role: &str) -> Result<Option<Resource>> {
+        if role.contains('/') {
+            return self.resolve(Kind::Role.reference(role)).map(Some);
+        }
+        Ok(None)
+    }
+
+    pub fn inspect(self, kind: Kind, ids: &[String], index: &mut Index) -> Result<Vec<Inspection>> {
+        ensure!(!ids.is_empty(), "请指定至少一项资源");
+        let sources = resolver::sources(self.0)?;
+        let mut items = Vec::new();
+        for id in ids {
+            let (pack, key) = key(kind.as_str(), id)?;
+            let resource = read_from(self.0, &sources, kind.reference(id), None)?;
+            let document = index.document(pack, &key, &resource.content)?;
+            items.push(Inspection {
+                summary: Summary {
+                    kind,
+                    id: resource.reference,
+                    source: resource.source.context("缺少资源来源")?,
+                    pack_version: resource.pack_version,
+                    title: document.title.clone(),
+                    description: document.description.clone(),
+                },
+                sections: document.sections.iter().map(|s| s.title.clone()).collect(),
+            });
+        }
+        Ok(items)
     }
 }
 
@@ -139,8 +122,23 @@ fn select(document: &compiler::Document, selector: &str) -> Result<usize> {
     Ok(index)
 }
 
-pub fn read(db: &Connection, kind: &str, id: &str, revision: Option<&str>) -> Result<Resource> {
-    let (source, pack_version, content) = resolver::resolve(db, kind, id, revision)?;
+pub(super) fn read(
+    db: &Connection,
+    reference: ResourceRef<'_>,
+    revision: Option<&str>,
+) -> Result<Resource> {
+    read_from(db, &resolver::sources(db)?, reference, revision)
+}
+
+pub(super) fn read_from(
+    db: &Connection,
+    sources: &[resolver::Source],
+    reference: ResourceRef<'_>,
+    revision: Option<&str>,
+) -> Result<Resource> {
+    let ResourceRef { kind, id } = reference;
+    let (source, pack_version, content) =
+        resolver::resolve(db, sources, kind.as_str(), id, revision)?;
     Ok(Resource {
         source: Some(source),
         reference: id.to_owned(),
@@ -159,7 +157,7 @@ pub fn outline(
 ) -> Result<serde_json::Value> {
     use serde_json::json;
     let (pack, key) = key("playbook", id)?;
-    let resource = read(db, "playbook", id, revision)?;
+    let resource = read(db, Kind::Playbook.reference(id), revision)?;
     let raw = &resource.content;
     let document = compiler::parse(&key, raw)?;
     let selected = node.map(|value| select(&document, value)).transpose()?;

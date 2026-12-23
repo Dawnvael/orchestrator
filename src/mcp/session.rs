@@ -201,6 +201,7 @@ impl Server {
                 "restore_participation":self.interactive && !scope.user(),
                 "claim_goal":!managed && (self.interactive || (self.actor.is_some() && !admin)) && !scope.user(),
                 "launch_agent":self.actor.is_some() && !scope.user() && herdr::executable().is_ok(),
+                "desktop":crate::platform::desktop_available(),
                 "directory_protection":crate::sandbox::available()}
         }))
     }

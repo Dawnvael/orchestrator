@@ -55,17 +55,23 @@ impl HostAdapter for Claude {
         plan.files.insert(".mcp.json".into(), mcp);
         plan.args.push(format!(
             "--mcp-config={}",
-            layout.run.join(".mcp.json").display()
+            crate::platform::external_path(&layout.run.join(".mcp.json")).display()
         ));
         plan.add_skills(".claude", spec);
         if spec.profile.mode == Mode::Workspace {
             plan.args.push(spec.task.clone());
-            plan.args
-                .extend(["--add-dir".into(), layout.project.display().to_string()]);
+            plan.args.extend([
+                "--add-dir".into(),
+                crate::platform::external_path(&layout.project)
+                    .display()
+                    .to_string(),
+            ]);
         } else if spec.initialized {
             plan.args.extend([
                 "--append-system-prompt-file".into(),
-                layout.run.join("CLAUDE.md").display().to_string(),
+                crate::platform::external_path(&layout.run.join("CLAUDE.md"))
+                    .display()
+                    .to_string(),
                 spec.task.clone(),
             ]);
         } else {

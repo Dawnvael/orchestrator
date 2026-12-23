@@ -8,22 +8,9 @@ use crate::{
 use anyhow::Result;
 use std::collections::BTreeMap;
 
-use crate::pack::resource::Resource;
-use serde::{Deserialize, Serialize};
+use crate::pack::ResourceContext;
+pub(crate) use crate::pack::{ActiveLint, ProjectContext};
 use std::path::PathBuf;
-
-#[derive(Serialize, Deserialize)]
-pub struct ActiveLint {
-    pub root: PathBuf,
-    #[serde(flatten)]
-    pub rule: Resource,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-pub struct ProjectContext {
-    pub policies: Vec<Resource>,
-    pub lints: Vec<ActiveLint>,
-}
 
 impl ProjectContext {
     pub fn instructions(&self) -> String {
@@ -66,9 +53,7 @@ impl AgentSpec {
 pub struct LaunchContext {
     pub db_args: Vec<String>,
     pub project: PathBuf,
-    pub initialized: bool,
-    pub rules: ProjectContext,
-    pub skills: BTreeMap<String, PathBuf>,
+    pub resources: ResourceContext,
 }
 
 impl LaunchContext {
@@ -90,21 +75,21 @@ impl LaunchContext {
             "# Orchestrator · G{id}\n\n你以{}身份负责 G{id}，承担者 {}，已认领。\n{role}\n\n实际项目目录：{}\n临时材料目录：{}\n{guide}\n每次继续前先检查目标状态和用户反馈，暂停或关闭时停止推进，恢复时按当前代码重新核对计划。遵守项目授权，未获授权时勿自行启动其他 Agent 或对外操作。\n\n{}",
             op.role,
             goal.owner,
-            self.project.display(),
-            layout.scratch().display(),
-            self.rules.instructions()
+            crate::platform::external_path(&self.project).display(),
+            crate::platform::external_path(&layout.scratch()).display(),
+            self.resources.rules.instructions()
         );
         Ok((
             AgentSpec {
                 db_args: self.db_args,
                 http_port: None,
                 profile,
-                initialized: self.initialized,
+                initialized: self.resources.initialized,
                 instructions,
                 task: format!("目标：{}\n验收：{}", goal.title, goal.check),
-                skills: self.skills,
+                skills: self.resources.skills,
             },
-            self.rules,
+            self.resources.rules,
         ))
     }
 }

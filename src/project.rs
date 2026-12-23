@@ -81,6 +81,13 @@ pub(crate) fn projects(db: &Connection) -> Result<Vec<Project>> {
 
 fn register(db: &Connection, root: &Path, name: Option<&str>) -> Result<i64> {
     ensure!(root.is_dir(), "项目路径必须为目录");
+    #[cfg(windows)]
+    if let Some((id, _, _)) = projects(db)?
+        .iter()
+        .find(|(_, _, saved)| crate::platform::same_path(saved, root))
+    {
+        return Ok(*id);
+    }
     let name = name
         .or_else(|| root.file_name()?.to_str())
         .context("缺少项目名")?;
@@ -168,7 +175,9 @@ pub(crate) fn select<'a>(entries: &'a [Project], key: &str) -> Result<&'a Projec
         return Ok(project);
     }
     if let Ok(path) = Path::new(key).canonicalize()
-        && let Some(project) = entries.iter().find(|(_, _, root)| *root == path)
+        && let Some(project) = entries
+            .iter()
+            .find(|(_, _, root)| crate::platform::same_path(root, &path))
     {
         return Ok(project);
     }
@@ -235,9 +244,16 @@ fn locate(
     bail!("当前目录未登记项目，请执行 orch project add . 或使用 --project")
 }
 
-fn enclosing(entries: &[Project], cwd: &Path, exact: bool) -> Result<Option<(i64, PathBuf)>> {
+pub(crate) fn enclosing(
+    entries: &[Project],
+    cwd: &Path,
+    exact: bool,
+) -> Result<Option<(i64, PathBuf)>> {
     for dir in cwd.ancestors() {
-        if let Some((id, _, root)) = entries.iter().find(|(_, _, root)| root == dir) {
+        if let Some((id, _, root)) = entries
+            .iter()
+            .find(|(_, _, root)| crate::platform::same_path(root, dir))
+        {
             return Ok(Some((*id, root.clone())));
         }
         ensure!(

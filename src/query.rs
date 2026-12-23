@@ -1,11 +1,14 @@
 //! Local readers without an identity retain the operator view. Explicit agents
 //! see their assignments and only the review fields of direct reports.
+mod continuation;
+pub mod tracking;
 use crate::{
     herdr::{Observation, Snapshot},
     store::Store,
     work::*,
 };
 use anyhow::{Result, ensure};
+pub(crate) use continuation::Participation;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct DirectReport {
@@ -33,7 +36,7 @@ impl View {
         Self::visible(store.neighborhood(id, children)?, actor)
     }
 
-    fn visible(mut goals: Goals, actor: Option<&Actor>) -> Result<Self> {
+    pub(crate) fn visible(mut goals: Goals, actor: Option<&Actor>) -> Result<Self> {
         let mut full = BTreeSet::new();
         for (&id, g) in &goals {
             if actor.is_none_or(|a| {
@@ -69,6 +72,35 @@ impl View {
             full,
             reports,
         })
+    }
+
+    pub fn detail(&self, id: Id) -> Result<serde_json::Value> {
+        use serde_json::json;
+        let goal = self.get(id)?;
+        let children = self
+            .goals
+            .iter()
+            .filter(|(_, child)| child.parent == id)
+            .map(|(&number, child)| {
+                json!({
+                    "id": number, "title":child.title, "phase":child.phase_key(),
+                    "status":child.status(), "request":child.request(),"paused_by":child.paused_by,
+                    "pending_feedback_count": self.pending_feedback_count(number)
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "id":id, "parent":goal.parent, "owner":goal.owner,
+            "title":goal.title,"slug":goal.slug,"check":goal.check,"why":goal.why,
+            "status":goal.status(),"phase":goal.phase_key(),"plan":goal.plan,"feedback":goal.pending,
+            "paused_by":goal.paused_by,"closed":goal.closed,
+            "replacement":goal.replacement,"predecessor":goal.predecessor,
+            "pending_feedback_count":self.pending_feedback_count(id),
+            "result":goal.result,"evidence":goal.evidence,"request":goal.request(),
+            "children":children,"role":goal.role_snapshot.as_ref().map(|role| &role.reference),
+            "playbooks":goal.methods().map(|m| &m.path).collect::<Vec<_>>(),
+            "playbook":goal.method.as_ref().map(|method| &method.path)
+        }))
     }
 
     pub fn pending_feedback_count(&self, id: Id) -> usize {
@@ -118,6 +150,13 @@ impl View {
         }
     }
 
+    pub fn observed(&self, id: Id, snapshot: &std::cell::OnceCell<Result<Snapshot>>) -> Telemetry {
+        if self.binding(id).is_none() {
+            return Telemetry::Unbound;
+        }
+        self.telemetry(id, snapshot.get_or_init(|| Snapshot::query(false)))
+    }
+
     pub fn runtime(&self, target: Id) -> Result<Vec<RuntimeEntry<'_>>> {
         self.get(target)?;
         let mut ids = vec![target];
@@ -134,15 +173,13 @@ impl View {
         for id in ids {
             let g = self.get(id)?;
             let binding = self.binding(id);
-            let telemetry = if binding.is_some() {
-                self.telemetry(id, snapshot.get_or_init(|| Snapshot::query(false)))
-            } else {
-                Telemetry::Unbound
-            };
+            let telemetry = self.observed(id, &snapshot);
             entries.push(RuntimeEntry {
                 goal: id,
                 owner: &g.owner,
                 work_status: g.status(),
+                phase: g.phase_key(),
+                paused_by: &g.paused_by,
                 terminal: binding.map(|b| b.address.as_str()),
                 host: binding.map(|b| b.host.as_str()),
                 telemetry,
@@ -173,15 +210,17 @@ pub struct RuntimeEntry<'a> {
     goal: Id,
     owner: &'a str,
     work_status: String,
+    phase: &'static str,
+    paused_by: &'a BTreeSet<Id>,
     terminal: Option<&'a str>,
     host: Option<&'a str>,
     #[serde(flatten)]
-    telemetry: Telemetry,
+    pub(crate) telemetry: Telemetry,
 }
 
 #[derive(serde::Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
-enum Telemetry {
+pub(crate) enum Telemetry {
     Unbound,
     Unknown,
     Unavailable,

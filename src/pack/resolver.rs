@@ -112,7 +112,7 @@ fn discover(all: &mut Sources, level: &'static str, root: &Path) -> Result<()> {
         return Ok(());
     }
     ensure!(
-        root.symlink_metadata()?.is_dir() && root.canonicalize()? == root,
+        root.symlink_metadata()?.is_dir() && crate::platform::real_path(root)?,
         "Pack 目录必须为普通目录 {}",
         root.display()
     );
@@ -174,6 +174,15 @@ pub fn user_pack_exists(home: &Path, name: &str) -> Result<bool> {
 
 pub fn sources(db: &Connection) -> Result<Vec<Source>> {
     let selection = scope(db)?;
+    let layers = Layers::load(&selection)?;
+    sources_for(db, &selection, &layers)
+}
+
+pub(super) fn sources_for(
+    db: &Connection,
+    selection: &crate::project::Scope,
+    layers: &Layers,
+) -> Result<Vec<Source>> {
     let mut all = Sources::new();
     let own = if selection.user() { USER } else { PROJECT };
     for name in names(db, false)? {
@@ -200,7 +209,6 @@ pub fn sources(db: &Connection) -> Result<Vec<Source>> {
         if let Some(root) = &selection.root {
             discover(&mut all, PROJECT, &root.join(".orchestrator/packs"))?;
         }
-        let layers = Layers::load(&selection)?;
         for source in all.values_mut() {
             if source.scope == USER
                 && (layers.user.packs.disabled.contains(&source.name)
@@ -218,12 +226,9 @@ pub fn sources(db: &Connection) -> Result<Vec<Source>> {
 
 /// Only the user's enabled packs can supply defaults. Resolve their contents
 /// through the ordinary layered namespace so a project can replace one file.
-pub fn default_policies(db: &Connection) -> Result<Vec<String>> {
+pub fn default_policies(sources: &[Source]) -> Result<Vec<String>> {
     let mut ids = Vec::new();
-    for source in sources(db)?
-        .into_iter()
-        .filter(|s| s.enabled && s.scope == USER)
-    {
+    for source in sources.iter().filter(|s| s.enabled && s.scope == USER) {
         if !source.path.try_exists()? {
             continue;
         }
@@ -256,6 +261,7 @@ pub(super) fn validate(db: &Connection, candidate: &Catalog) -> Result<()> {
 
 pub fn resolve(
     db: &Connection,
+    sources: &[Source],
     kind: &str,
     id: &str,
     revision: Option<&str>,
@@ -266,8 +272,8 @@ pub fn resolve(
     valid(item)?;
     let key = format!("{kind}/{item}");
     let mut disabled = false;
-    for source in sources(db)?
-        .into_iter()
+    for source in sources
+        .iter()
         .filter(|s| s.name == pack && requested.is_none_or(|r| r == s.scope))
     {
         if !source.enabled && revision.is_none() && !(kind == "lint" && requested == Some(USER)) {
@@ -301,10 +307,13 @@ pub fn resolve(
     ))
 }
 
-pub fn effective(db: &Connection, kind: &str) -> Result<BTreeMap<String, (SourceRecord, String)>> {
+pub fn effective(
+    sources: &[Source],
+    kind: &str,
+) -> Result<BTreeMap<String, (SourceRecord, String)>> {
     let mut items = BTreeMap::new();
     let prefix = format!("{kind}/");
-    for source in sources(db)?.into_iter().filter(|s| s.enabled) {
+    for source in sources.iter().filter(|s| s.enabled) {
         let catalog = source.catalog(Some(kind))?;
         for (key, raw) in catalog.entries {
             if let Some(name) = key.strip_prefix(&prefix) {
@@ -328,11 +337,12 @@ pub struct SourceRecord {
 }
 
 pub fn explain(db: &Connection, kind: &str, id: &str) -> Result<serde_json::Value> {
-    let (winner, version, body) = resolve(db, kind, id, None)?;
+    let sources = sources(db)?;
+    let (winner, version, body) = resolve(db, &sources, kind, id, None)?;
     let (_, plain) = split(id)?;
     let (pack, item) = plain.split_once('/').context("需要包名/资源名")?;
     let mut candidates = vec![];
-    for source in sources(db)?.into_iter().filter(|s| s.name == pack) {
+    for source in sources.into_iter().filter(|s| s.name == pack) {
         let path = source.file(kind, item)?;
         if path.is_file() || source.fallback.is_some() {
             candidates.push(serde_json::json!({

@@ -24,11 +24,11 @@ struct Tracker<'a> {
 
 impl<'a> Tracker<'a> {
     fn start(project: &'a Project) -> Self {
-        let url = output(
-            project
-                .orch(&["track", "--no-open"])
-                .env("ORCH_PORT", free_port().to_string()),
-        );
+        Self::launch(project, project.orch(&["track", "--no-open"]))
+    }
+
+    fn launch(project: &'a Project, mut command: std::process::Command) -> Self {
+        let url = output(command.env("ORCH_PORT", free_port().to_string()));
         let (base, id) = url.trim().split_once("?project=").unwrap();
         let (host, path) = base
             .strip_prefix("http://")
@@ -44,23 +44,51 @@ impl<'a> Tracker<'a> {
         }
     }
 
+    fn browser(&self) -> (String, String) {
+        let access = self.http("GET", &self.prefix, "", 200);
+        let cookie = access
+            .lines()
+            .find_map(|l| l.strip_prefix("set-cookie: "))
+            .unwrap();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+        let api = cookie
+            .split("Path=")
+            .nth(1)
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let headers = format!(
+            "X-Orch-View: 1\r\nCookie: {}\r\n",
+            cookie.split(';').next().unwrap()
+        );
+        (api.to_owned(), headers)
+    }
+
     fn request(&self, path: &str, expected: u16, header: bool) -> String {
+        let flag = if header { "X-Orch-View: 1\r\n" } else { "" };
+        let reply = self.http("GET", &format!("{}{}", self.prefix, path), flag, expected);
+        reply.split_once("\r\n\r\n").unwrap().1.to_owned()
+    }
+
+    fn http(&self, method: &str, path: &str, headers: &str, expected: u16) -> String {
         let mut socket = TcpStream::connect(&self.host).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        let flag = if header { "X-Orch-View: 1\r\n" } else { "" };
         write!(
             socket,
-            "GET {}{} HTTP/1.1\r\nHost: {}\r\n{}Connection: close\r\n\r\n",
-            self.prefix, path, self.host, flag
-        )
-        .unwrap();
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\n{headers}Connection: close\r\nContent-Length: 0\r\n\r\n",
+            self.host
+        ).unwrap();
         let mut reply = String::new();
         socket.read_to_string(&mut reply).unwrap();
-        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
-        assert!(head.starts_with(&format!("HTTP/1.1 {expected} ")), "{head}");
-        body.to_owned()
+        assert!(
+            reply.starts_with(&format!("HTTP/1.1 {expected} ")),
+            "{}",
+            reply.lines().next().unwrap()
+        );
+        reply
     }
 }
 
@@ -186,6 +214,48 @@ fn shared_backend_resolves_projects_per_tab_and_rotates_access_on_restart() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn background_service_does_not_keep_host_descriptors_alive() {
+    use std::os::{
+        fd::AsRawFd,
+        unix::{net::UnixStream, process::CommandExt},
+    };
+
+    let p = Project::new();
+    let (mut reader, writer) = UnixStream::pair().unwrap();
+    let fd = writer.as_raw_fd();
+    let mut helper = p.orch(&["track", "--no-open"]);
+    // SAFETY: fcntl is async-signal-safe. Clear close-on-exec only in the helper
+    // to simulate an inherited host pipe without affecting other tests.
+    unsafe {
+        helper.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let _tracker = Tracker::launch(&p, helper);
+    drop(writer);
+    // A concurrent fork can briefly hold a copy until exec. The persistent
+    // backend must release the pipe while it is still running.
+    reader.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match reader.read(&mut [0]) {
+            Ok(0) => break,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            result => panic!("inherited descriptor still open: {result:?}"),
+        }
+    }
+}
+
+#[test]
 fn simultaneous_headers_and_track_launch_one_backend() {
     let p = Project::new();
     let port = free_port().to_string();
@@ -220,7 +290,25 @@ fn tracking_shows_terminal_exit_without_completing_goal() {
     project.run(&["--as", "user", "new", "A", "track", "proof"]);
     project.run(&["--as", "user", "launch", "1", "console"]);
     project.until(&["read", "1"], "G1 >");
-    let tracker = Tracker::start(project);
+    project.script("herdr-app", r#"echo "$@" > "$XDG_STATE_HOME/focused""#);
+    let tracker = Tracker::launch(project, project.with_scripts(&["track", "--no-open"]));
+    let address = project.worker_address("1");
+    let url = output(
+        project
+            .orch(&["track", "--no-open"])
+            .env("HC_TERMINAL_ID", &address),
+    );
+    assert!(url.ends_with("?project=1&goal=1\n"));
+    let (api, headers) = tracker.browser();
+    let nav_headers = format!("{headers}Origin: http://{}\r\n", tracker.host);
+    let focus = format!("{api}projects/1/goals/1/focus");
+    tracker.http("POST", &focus, &nav_headers, 200);
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("focused"))
+            .unwrap()
+            .trim(),
+        format!("do agent.focus --terminal {address}")
+    );
     let snapshot =
         || serde_json::from_str::<Value>(&tracker.request("snapshot", 200, true)).unwrap();
     let active = snapshot();
@@ -234,4 +322,57 @@ fn tracking_shows_terminal_exit_without_completing_goal() {
     let exited = snapshot();
     assert_eq!(exited["goals"][0]["telemetry"]["state"], "finished");
     assert_eq!(exited["goals"][0]["state"], "active");
+    tracker.http("POST", &focus, &nav_headers, 500);
+    let mut user = super::mcp::Client::start(project.orch(&["mcp", "--interactive"]));
+    let selected = user.call("get_goal", json!({"target":1,"include":["runtime"]}));
+    assert_eq!(selected["continuation"]["action"], "launch_agent");
+    assert_eq!(selected["continuation"]["restart"], true);
+    let new = user.call("launch_agent", json!({"target":1,"restart":true}));
+    assert_ne!(new["terminal"], address);
+    project.until(&["read", "1"], "G1 >");
+    user.denied("launch_agent", json!({"target":1,"restart":true}));
+}
+
+#[test]
+fn authorized_bookmarks_load_small_trees_and_scoped_history() {
+    let p = Project::new();
+    p.run(&["--as", "user", "new", "A", "launch", "private proof"]);
+    p.run(&["--as", "A", "claim", "1", "main"]);
+    let db = rusqlite::Connection::open(p.database()).unwrap();
+    for n in 1..=33 {
+        db.execute(
+            "INSERT INTO scoped_deliveries(project_id,id,target,message) VALUES(1,?,1,?)",
+            rusqlite::params![n, format!("private message {n}")],
+        )
+        .unwrap();
+        db.execute("INSERT INTO scoped_events(project_id,id,target,actor,action,body) VALUES(1,?,1,'A','plan',?)",
+            rusqlite::params![n+2,json!({"text":format!("private plan {n}")}).to_string()]).unwrap();
+    }
+    let tracker = Tracker::start(&p);
+    let (api, headers) = tracker.browser();
+    let endpoint = |suffix: &str| format!("{api}projects/1/{suffix}");
+    let fetch = |suffix: &str| {
+        let reply = tracker.http("GET", &endpoint(suffix), &headers, 200);
+        serde_json::from_str::<Value>(reply.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    tracker.http("GET", &endpoint("tree"), "X-Orch-View: 1\r\n", 401);
+    tracker.http("POST", &endpoint("goals/1/open"), &headers, 403);
+    let tree = fetch("tree");
+    assert_eq!(tree["goals"][0]["phase"], "active");
+    assert!(!tree.to_string().contains("private"));
+    assert_eq!(fetch("goals/1")["plan"], "private plan 33");
+    for part in ["messages", "history"] {
+        let first = fetch(&format!("goals/1/{part}/0"));
+        let rows = first["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 30);
+        let cursor = first["before"].as_i64().unwrap();
+        let second = fetch(&format!("goals/1/{part}/{cursor}"));
+        assert!(second["items"][0]["id"].as_i64().unwrap() < cursor);
+        assert!(second["before"].is_null());
+    }
+    let link = p.run(&["track", "--target", "1", "--no-open"]);
+    assert!(link.ends_with("?project=1&goal=1\n"));
+    p.run(&["serve", "restart"]);
+    tracker.http("GET", "/projects/1/goals/1", "", 200);
+    assert_eq!(fetch("tree"), tree);
 }

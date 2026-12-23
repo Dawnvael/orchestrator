@@ -22,7 +22,7 @@ fn verify(b: &Binding, core: &str, info: &Value) -> Result<()> {
                 && b.ticket
                     .as_ref()
                     .is_none_or(|t| info["labels"]["orch"] == *t),
-            "终端身份已变化"
+            crate::fault::Fault::new("TERMINAL_CHANGED", "终端身份已变化")
         );
     }
     Ok(())
@@ -181,7 +181,7 @@ impl Rpc {
             let info = self.inspect(b)?;
             ensure!(
                 info.is_null() || info["state"] == "finished",
-                "已有在线终端，请使用 attach"
+                crate::fault::Fault::new("TERMINAL_ACTIVE", "已有在线终端，请使用 attach")
             );
         }
         Ok(())
@@ -219,7 +219,7 @@ impl Rpc {
         ]);
         let request = json!({
             "argv":argv,
-            "cwd":scope.root.as_deref().context("缺少项目路径")?,
+            "cwd":crate::platform::external_path(scope.root.as_deref().context("缺少项目路径")?),
             "name":format!("orch-{}",&op.ticket[..16]),
             "labels":{"orch":op.ticket,"goal":id.to_string(),"herdr.space":space,"herdr.tab":tab},
             "parent":parent,

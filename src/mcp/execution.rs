@@ -24,6 +24,9 @@ struct Launch {
     #[serde(default)]
     as_user: bool,
     target: Id,
+    /// 托管终端已退出时按原配置重新启动。
+    #[serde(default)]
+    restart: bool,
     host: Option<String>,
     profile: Option<String>,
     role: Option<String>,
@@ -72,15 +75,25 @@ impl Server {
     fn launch_agent(&self, Parameters(args): Parameters<Launch>) -> CallToolResult {
         self.query(|store| {
             let path = PathBuf::from(store.path()?);
-            let address = runtime::launch(
-                store,
-                &path,
-                self.operator(args.as_user)?,
-                args.target,
-                args.host,
-                args.role,
-                args.profile,
-            )?;
+            let address = if args.restart {
+                ensure!(
+                    args.host.is_none() && args.profile.is_none() && args.role.is_none(),
+                    "恢复原配置时请省略 host、profile 和 role"
+                );
+                let goal = store.goal(args.target)?;
+                let binding = goal.binding.as_ref().context("目标未绑定终端")?;
+                runtime::restart(store, self.operator(args.as_user)?, args.target, binding)?
+            } else {
+                runtime::launch(
+                    store,
+                    &path,
+                    self.operator(args.as_user)?,
+                    args.target,
+                    args.host,
+                    args.role,
+                    args.profile,
+                )?
+            };
             Ok(json!({"target":args.target,"terminal":address}))
         })
     }

@@ -48,6 +48,26 @@ impl GoalReader for rusqlite::Transaction<'_> {
     }
 }
 
+pub(crate) fn read_one(db: &Connection, target: Id) -> Result<Goal> {
+    let mut goal = find(db, target)?;
+    let last = db.query_row(
+        "SELECT coalesce((SELECT last_id FROM goal_view_v1 WHERE target=?1),0)",
+        [target],
+        |row| row.get::<_, Id>(0),
+    )?;
+    let mut stmt =
+        db.prepare("SELECT id,action,body FROM events WHERE target=? AND id>? ORDER BY id")?;
+    let mut rows = stmt.query((target, last))?;
+    while let Some(row) = rows.next()? {
+        let action: String = row.get(1)?;
+        let body: Value = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
+        let fact = serde_json::from_value(json!({(action):body}))?;
+        goal.get_or_insert_with(Goal::default)
+            .apply(row.get(0)?, fact);
+    }
+    goal.context("找不到目标")
+}
+
 fn project(db: &Connection, id: Id, number: Id, mut goal: Goal, fact: Fact) -> Result<()> {
     goal.apply(number, fact);
     db.execute(
@@ -149,10 +169,12 @@ pub(crate) fn append(db: &Connection, actor: &str, id: Id, fact: Fact) -> Result
 }
 
 fn check_resources(db: &Connection, id: Id, fact: &Fact) -> Result<()> {
+    use crate::pack::{CatalogReader, Kind};
+    let catalog = CatalogReader::new(db);
     // A refresh or disable between CLI resolution and commit must not silently change selection.
     match fact {
         Fact::Use(m) | Fact::Select(m) if m.pack_version.is_some() => {
-            let current = crate::pack::resolve(db, "playbook", &m.path)?;
+            let current = catalog.resolve(Kind::Playbook.reference(&m.path))?;
             ensure!(
                 current.source == m.source
                     && current.version == m.version
@@ -166,7 +188,7 @@ fn check_resources(db: &Connection, id: Id, fact: &Fact) -> Result<()> {
             ..
         }) => {
             ensure!(
-                crate::pack::resolve(db, "role", &role.reference)? == *role,
+                catalog.resolve(Kind::Role.reference(&role.reference))? == *role,
                 "角色版本已变化，请重新认领"
             );
         }

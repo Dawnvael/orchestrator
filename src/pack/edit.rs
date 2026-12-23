@@ -6,13 +6,13 @@ use rusqlite::Connection;
 use std::{fs, io::Write, path::Path};
 
 fn materialize(base: &Path, relative: &str) -> Result<std::path::PathBuf> {
-    ensure!(base.canonicalize()? == base, "目录含链接");
+    ensure!(crate::platform::real_path(base)?, "目录含链接");
     let path = base.join(relative);
     if !path.try_exists()? {
         fs::create_dir(&path)?;
     }
     ensure!(
-        path.symlink_metadata()?.is_dir() && path.canonicalize()? == path,
+        path.symlink_metadata()?.is_dir() && crate::platform::real_path(&path)?,
         "目录含链接"
     );
     Ok(path)
@@ -41,11 +41,10 @@ pub fn copy(
     } else {
         ("user", "project")
     };
-    let (_, _, text) = resolver::resolve(db, "playbook", &format!("{from}:{id}"), None)?;
+    let sources = resolver::sources(db)?;
+    let (_, _, text) = resolver::resolve(db, &sources, "playbook", &format!("{from}:{id}"), None)?;
     let document = compiler::parse(&format!("playbook/{name}"), &text)?;
-    let destination = resolver::sources(db)?
-        .into_iter()
-        .find(|s| s.scope == to && s.name == pack);
+    let destination = sources.iter().find(|s| s.scope == to && s.name == pack);
     if promote {
         ensure!(
             expected.is_none() || destination.is_some(),
@@ -56,16 +55,16 @@ pub fn copy(
                 continue;
             }
             let (kind, item) = target.split_once('/').context("引用无效")?;
-            resolver::resolve(db, kind, &format!("user:{pack}/{item}"), None)
+            resolver::resolve(db, &sources, kind, &format!("user:{pack}/{item}"), None)
                 .with_context(|| format!("用户包缺少依赖 {target}"))?;
         }
     }
     let directory = if let Some(source) = destination {
         ensure!(
-            source.enabled && source.path.canonicalize()? == source.path,
+            source.enabled && crate::platform::real_path(&source.path)?,
             "目标资源包已停用或路径异常"
         );
-        source.path
+        source.path.clone()
     } else {
         let base = if promote {
             scope.home.context("缺少用户目录")?
@@ -110,8 +109,9 @@ pub fn copy(
 pub fn diff(db: &Connection, id: &str) -> Result<String> {
     use std::fmt::Write;
     let mut output = String::new();
-    let (_, _, a) = resolver::resolve(db, "playbook", &format!("user:{id}"), None)?;
-    let (_, _, b) = resolver::resolve(db, "playbook", &format!("project:{id}"), None)?;
+    let sources = resolver::sources(db)?;
+    let (_, _, a) = resolver::resolve(db, &sources, "playbook", &format!("user:{id}"), None)?;
+    let (_, _, b) = resolver::resolve(db, &sources, "playbook", &format!("project:{id}"), None)?;
     writeln!(output, "user:{id} · {}", hash(&a))?;
     if a == b {
         writeln!(output, "无变化")?;

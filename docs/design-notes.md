@@ -188,13 +188,27 @@ Rust 单程序使用用户级 SQLite。项目选择由 [project.rs](../src/proje
 | [CLI](../src/main.rs) 与 [MCP](../src/mcp.rs) | 解析参数和展示结果 | 使用共享工作操作和可见视图，保留各入口通知默认值与本地文件兼容处理 |
 | [workflow](../src/workflow.rs) 与 [query](../src/query.rs) | 协调选用、认领、提交、通知与身份范围 | 事务中核对版本和工作状态。直属交付摘要隐藏私有计划、消息、历史、快照和终端 |
 | [work](../src/work.rs) | 业务判断、事实与状态投影 | 通过[绑定数据](../src/binding.rs)核对参与凭据，终端在线状态由运行模块判断 |
-| [pack](../src/pack.rs) 与 [目录查询](../src/pack/service.rs) | 资源定义、来源、原文和指纹 | [包登记](../src/pack/repository.rs)负责持久化，工作选用理由由工作事件保存 |
+| [Pack 协议](../src/pack/protocol.rs) 与 [目录查询](../src/pack/service.rs) | 资源标识、摘要、正文与生效上下文 | Pack 解析来源与覆盖，工作流保存选用理由和快照，宿主负责应用启动参数 |
 | [store](../src/store.rs) | SQLite 事务、事件重放与启动预留 | [规则快照](../src/store/rules.rs)和[消息队列](../src/store/queue.rs)分别封装存取路径 |
 | [runtime](../src/runtime.rs) | 管理预留、启动、票据和绑定 | 通过共享参与校验提交认领或恢复。[宿主适配](../src/host.rs)组装启动参数和提示 |
 | [delivery](../src/delivery.rs) | 等待空闲、发送和重试 | 工作模块判断请求有效性，存储模块读写队列，Herdr 负责终端操作 |
 | [平台适配](../src/platform.rs) | 可执行文件、前后台进程、权限、目录链接、文件锁与系统打开操作 | Unix 和 Windows 分别实现平台差异 |
 | [Herdr](../src/herdr.rs) | 终端身份、启停与状态 | [通信代理](../src/herdr/transport.rs)管理 hc connect 管道，[连接池](../src/herdr/pool.rs)负责有界借用及回收 |
 | [Lint](../src/lint.rs) | 根据项目快照经[平台沙箱](../src/sandbox/mod.rs)施加进程写入限制 | 作用于受控启动的进程树，覆盖范围见[项目规则与目录保护](../README.md#项目规则与目录保护) |
+
+### Pack 与工作系统的接口
+
+业务代码通过当前工作库作用域下的 `CatalogReader` 读取资源。空目录返回空列表，未指定角色和方法的目标可直接推进。明确指定的资源缺失时，调用方收到错误。
+
+| 操作 | 输入与结果 |
+| --- | --- |
+| `discover` | 按资源类型列出有效摘要。批量查看目录时，`inspect` 保留调用方给出的顺序 |
+| `resolve` | 用资源类型和 ID 定位一项定义，返回来源、包版本、内容指纹及正文 |
+| `context` | 合并固定快照、用户和项目配置。启动时传入宿主，额外核验原生 Skill 的实际链接与来源 |
+
+MCP 的 `list_resources` 和 `inspect_resources` 在 `structuredContent.resources` 返回摘要和对应的目录信息。`read_resource` 在 `content` 返回全文或章节，`structuredContent.hash` 始终对应完整资源。单独的 Markdown 路径和旧方法短名由 CLI 兼容层处理。
+
+MCP 维护请求通过 [Maintenance](../src/pack/maintenance.rs) 核验用户身份。切换到用户层时单独打开该作用域，调用者的项目连接继续服务原会话。
 
 ### 用户级 MCP 与会话授权
 

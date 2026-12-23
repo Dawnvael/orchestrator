@@ -1,18 +1,21 @@
 use super::*;
+use crate::pack::{CatalogReader, Kind};
+
+// Only document resources are available through the Agent reading tools.
 #[derive(Deserialize, schemars::JsonSchema, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+enum DocumentKind {
     Role,
     Playbook,
     Policy,
 }
 
-impl Kind {
-    fn name(self) -> &'static str {
+impl DocumentKind {
+    fn resource_kind(self) -> Kind {
         match self {
-            Self::Role => "role",
-            Self::Playbook => "playbook",
-            Self::Policy => "policy",
+            Self::Role => Kind::Role,
+            Self::Playbook => Kind::Playbook,
+            Self::Policy => Kind::Policy,
         }
     }
 }
@@ -20,20 +23,20 @@ impl Kind {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct List {
-    kind: Kind,
+    kind: DocumentKind,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Inspect {
-    kind: Kind,
+    kind: DocumentKind,
     ids: Vec<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Read {
-    kind: Kind,
+    kind: DocumentKind,
     id: String,
     section: Option<String>,
 }
@@ -41,7 +44,7 @@ struct Read {
 impl Server {
     fn resource(
         &self,
-        operation: impl FnOnce(&mut Index, crate::pack::CatalogReader<'_>) -> Result<String>,
+        operation: impl FnOnce(&mut Index, CatalogReader<'_>) -> Result<(String, Value)>,
     ) -> CallToolResult {
         let result = (|| {
             let store = self
@@ -56,7 +59,11 @@ impl Server {
             operation(&mut index, store.catalog())
         })();
         match result {
-            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Ok((text, metadata)) => {
+                let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+                result.structured_content = Some(metadata);
+                result
+            }
             Err(error) => failure(error),
         }
     }
@@ -65,27 +72,29 @@ impl Server {
 #[tool_router(router = resource_tools, vis="pub(super)")]
 impl Server {
     #[tool(
-        description = "列出已启用包中的角色、方法或规则候选，每项只含 ID 和适用场景。",
+        description = "列出已启用包中的角色、方法或规则候选，返回 ID、来源、版本和摘要。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn list_resources(&self, Parameters(args): Parameters<List>) -> CallToolResult {
-        self.resource(|index, db| {
-            let items = index.list(db, args.kind.name())?;
-            if items.is_empty() {
-                return Ok("暂无可用资源".into());
-            }
-            Ok(items
-                .into_iter()
-                .map(|item| {
-                    let summary = if item.description.is_empty() {
-                        item.title
-                    } else {
-                        item.description
-                    };
-                    format!("- {} · {} · {summary}", item.id, item.source)
-                })
-                .collect::<Vec<_>>()
-                .join("\n"))
+        self.resource(|index, catalog| {
+            let items = catalog.discover(args.kind.resource_kind(), index)?;
+            let text = if items.is_empty() {
+                "暂无可用资源".to_owned()
+            } else {
+                items
+                    .iter()
+                    .map(|item| {
+                        let summary = if item.description.is_empty() {
+                            &item.title
+                        } else {
+                            &item.description
+                        };
+                        format!("- {} · {} · {summary}", item.id, item.source)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            Ok((text, json!({"resources":items})))
         })
     }
 
@@ -94,7 +103,22 @@ impl Server {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn inspect_resources(&self, Parameters(args): Parameters<Inspect>) -> CallToolResult {
-        self.resource(|index, db| index.inspect(db, args.kind.name(), &args.ids))
+        self.resource(|index, catalog| {
+            let items = catalog.inspect(args.kind.resource_kind(), &args.ids, index)?;
+            let mut output = Vec::new();
+            for item in &items {
+                let summary = &item.summary;
+                let mut lines = vec![format!("## {} · {}", summary.id, summary.title)];
+                if !summary.description.is_empty() {
+                    lines.push(summary.description.clone());
+                }
+                for (number, title) in item.sections.iter().enumerate() {
+                    lines.push(format!("{}. {title}", number + 1));
+                }
+                output.push(lines.join("\n"));
+            }
+            Ok((output.join("\n\n"), json!({"resources":items})))
+        })
     }
 
     #[tool(
@@ -102,8 +126,19 @@ impl Server {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn read_resource(&self, Parameters(args): Parameters<Read>) -> CallToolResult {
-        self.resource(|index, db| {
-            index.markdown(db, args.kind.name(), &args.id, args.section.as_deref())
+        self.resource(|index, catalog| {
+            let kind = args.kind.resource_kind();
+            let resource = catalog.resolve(kind.reference(&args.id))?;
+            let metadata = json!({
+                "kind": kind, "id": resource.reference, "source": resource.source,
+                "pack_version": resource.pack_version, "hash": resource.version,
+                "section": args.section
+            });
+            let text = match args.section {
+                Some(selector) => index.section(kind, &resource, &selector)?,
+                None => resource.content,
+            };
+            Ok((text, metadata))
         })
     }
 

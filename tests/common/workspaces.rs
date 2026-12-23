@@ -1,6 +1,10 @@
-use super::{Core, Project, output};
+use super::Project;
+#[cfg(unix)]
+use super::{Core, output};
 use serde_json::Value;
-use std::{fs, os::unix::fs::symlink, path::PathBuf};
+use std::fs;
+#[cfg(unix)]
+use std::{os::unix::fs::symlink, path::PathBuf};
 
 fn init(p: &Project) {
     fs::create_dir_all(p.path().join(".orchestrator")).unwrap();
@@ -60,6 +64,7 @@ fn profiles_and_registry_are_checked_before_reservation() {
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn native_runs_share_scratch_and_keep_role_and_credentials_separate() {
     let Core(ref p) = Core(Project::new());
@@ -171,6 +176,7 @@ exec /bin/cat"#,
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn collected_only_when_finished_unmodified_and_empty() {
     let Core(ref p) = Core(Project::new());
@@ -216,6 +222,7 @@ fn collected_only_when_finished_unmodified_and_empty() {
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn rejected_workspace_symlink_rolls_back_reservation() {
     let Core(ref p) = Core(Project::new());
@@ -235,6 +242,7 @@ fn rejected_workspace_symlink_rolls_back_reservation() {
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn competing_launchers_publish_only_one_run() {
     let Core(ref p) = Core(Project::new());
@@ -260,6 +268,7 @@ fn competing_launchers_publish_only_one_run() {
 }
 
 #[test]
+#[cfg(unix)]
 #[ignore = "requires hc"]
 fn edited_instructions_prevent_gc_and_symlink_targets_survive() {
     let Core(ref p) = Core(Project::new());

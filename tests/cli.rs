@@ -8,7 +8,6 @@ mod control;
 #[cfg(unix)]
 #[path = "common/herdr.rs"]
 mod herdr;
-#[cfg(unix)]
 #[path = "common/hosts.rs"]
 mod hosts;
 #[path = "common/http.rs"]
@@ -24,7 +23,6 @@ mod projects;
 mod reliability;
 #[path = "common/track.rs"]
 mod track;
-#[cfg(unix)]
 #[path = "common/workspaces.rs"]
 mod workspaces;
 

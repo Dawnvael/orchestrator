@@ -17,17 +17,19 @@ pub(crate) fn require_inactive(db: &Connection, pack: &str) -> Result<()> {
 }
 
 pub(crate) fn verify_project_root(db: &Connection, root: &Path) -> Result<()> {
-    let other: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM project_hosts WHERE root<>?1)
-                    OR EXISTS(SELECT 1 FROM project_rules WHERE kind='lint' AND root<>?1)",
-        [root.to_str()],
-        |r| r.get(0),
+    let mut stmt = db.prepare(
+        "SELECT root FROM project_hosts UNION SELECT root FROM project_rules WHERE kind='lint'",
     )?;
-    ensure!(!other, "工作库已关联其他项目，请核对项目根目录");
+    for saved in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        ensure!(
+            crate::platform::same_path(Path::new(&saved?), root),
+            "工作库已关联其他项目，请核对项目根目录"
+        );
+    }
     Ok(())
 }
 
-pub(crate) fn project_context(db: &Connection) -> Result<ProjectContext> {
+pub(crate) fn pinned_rules(db: &Connection) -> Result<ProjectContext> {
     let mut context = ProjectContext::default();
     let mut stmt = db.prepare(
         "SELECT kind,reference,root,snapshot FROM project_rules ORDER BY kind,reference",
@@ -36,7 +38,8 @@ pub(crate) fn project_context(db: &Connection) -> Result<ProjectContext> {
     while let Some(row) = rows.next()? {
         let rule: Resource = serde_json::from_str(&row.get::<_, String>(3)?)?;
         ensure!(
-            rule.reference == row.get::<_, String>(1)? && pack::hash(&rule.content) == rule.version,
+            rule.reference == row.get::<_, String>(1)?
+                && crate::fingerprint(&rule.content) == rule.version,
             "规则快照损坏"
         );
         match row.get::<_, String>(0)?.as_str() {
@@ -48,87 +51,49 @@ pub(crate) fn project_context(db: &Connection) -> Result<ProjectContext> {
             _ => anyhow::bail!("未知规则类型"),
         }
     }
-    let scope = scope(db)?;
-    if scope.home.is_some() {
-        let layers = crate::config::Layers::load(&scope)?;
-        let defaults = pack::resolver::default_policies(db)?;
-        for id in defaults
-            .iter()
-            .filter(|id| !layers.user.policies.disabled.contains(id))
-            .chain(&layers.user.policies.enabled)
-            .filter(|id| !layers.project.policies.disabled.contains(id))
-            .chain(&layers.project.policies.enabled)
-        {
-            if context.policies.iter().any(|p| p.reference == *id) {
-                continue;
-            }
-            let policy = pack::resolve(db, "policy", id)?;
-            pack::validate_policy(id, &policy.content)?;
-            context.policies.push(policy);
-        }
-        let Some(root) = scope.root.as_ref() else {
-            return Ok(context);
-        };
-        for id in &layers.user.lints.enabled {
-            let (_, plain) = pack::resolver::split(id)?;
-            let reference = format!("user:{plain}");
-            let rule = pack::resolve(db, "lint", &reference)?;
-            context.lints.push(ActiveLint {
-                root: root.clone(),
-                rule,
-            });
-        }
-        for id in &layers.project.lints.enabled {
-            if context.lints.iter().any(|p| p.rule.reference == *id) {
-                continue;
-            }
-            let rule = pack::resolve(db, "lint", id)?;
-            context.lints.push(ActiveLint {
-                root: root.clone(),
-                rule,
-            });
-        }
-    }
     Ok(context)
 }
 
 impl Store {
     pub fn context(&self) -> Result<ProjectContext> {
-        project_context(&self.0)
+        Ok(self.catalog().context(None)?.rules)
     }
 
     pub fn change_rule(
         &mut self,
         actor: &Actor,
-        kind: &str,
+        kind: pack::Kind,
         id: &str,
         enabled: bool,
     ) -> Result<()> {
         actor.authorize("user", None)?;
-        ensure!(matches!(kind, "policy" | "lint"), "未知规则类型");
+        ensure!(
+            matches!(kind, pack::Kind::Policy | pack::Kind::Lint),
+            "未知规则类型"
+        );
         let project = self.scope()?.root;
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if enabled {
-            let rule = pack::resolve(&tx, kind, id)?;
+            let rule = pack::CatalogReader::new(&tx).resolve(kind.reference(id))?;
             let root = project.unwrap_or(std::env::current_dir()?.canonicalize()?);
-            if kind == "lint" {
+            if kind == pack::Kind::Lint {
                 verify_project_root(&tx, &root)?;
                 crate::lint::Rule::parse(&rule.content)?.paths(&root)?;
             } else {
-                pack::validate_policy(id, &rule.content)?;
+                rule.validate_policy()?;
             }
             tx.execute(
                 "INSERT OR REPLACE INTO project_rules(kind,reference,root,snapshot) VALUES(?,?,?,?)",
-                params![kind,id,root.to_str(),serde_json::to_string(&rule)?],
+                params![kind.as_str(),id,root.to_str(),serde_json::to_string(&rule)?],
             )?;
         } else {
             ensure!(
                 changed(
                     &tx,
                     "DELETE FROM project_rules WHERE kind=? AND reference=?",
-                    (kind, id)
+                    (kind.as_str(), id)
                 )?,
                 "项目规则未启用"
             );

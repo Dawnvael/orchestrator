@@ -7,63 +7,18 @@ use crate::{
 use std::path::PathBuf;
 
 impl Store {
-    pub fn launch_context(
-        &self,
-        host: &str,
-        skills_root: Option<&str>,
-    ) -> Result<crate::context::LaunchContext> {
+    pub fn launch_context(&self, host: &str) -> Result<crate::context::LaunchContext> {
         let db = PathBuf::from(self.path()?).canonicalize()?;
-        let configured = self.catalog().project_root(host)?;
-        let rules = self.context()?;
         let scope = self.scope()?;
         let project = scope.root.clone().context("缺少项目根目录")?;
         ensure!(
-            project.is_dir() && project.canonicalize()? == project,
+            project.is_dir() && crate::platform::real_path(&project)?,
             "项目根目录已变化"
         );
-        let mut skills = std::collections::BTreeMap::new();
-        if let Some(folder) = skills_root {
-            let base = project.join(folder).join("skills");
-            let mut stmt = self
-                .0
-                .prepare("SELECT destination,source FROM managed_skills")?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let link = PathBuf::from(row.get::<_, String>(0)?);
-                if link.parent() != Some(&base) {
-                    continue;
-                }
-                let source = PathBuf::from(row.get::<_, String>(1)?);
-                ensure!(
-                    source.is_dir() && crate::platform::link_matches(&link, &source),
-                    "Skill 链接已变化，请刷新资源包"
-                );
-                let name = link
-                    .file_name()
-                    .and_then(|v| v.to_str())
-                    .context("Skill 名称无效")?;
-                skills.insert(name.to_owned(), source);
-            }
-            if configured.is_some() && scope.id > 0 {
-                let effective = crate::pack::resolver::effective(&self.0, "skill")?;
-                ensure!(
-                    skills.len() == effective.len()
-                        && effective.iter().all(|(id, (record, _))| {
-                            let Some((_, name)) = id.split_once('/') else {
-                                return false;
-                            };
-                            skills.get(name).map(|p| p.as_path()) == record.path.parent()
-                        }),
-                    "Skill 来源已变化，请运行 orch --as user pack sync"
-                );
-            }
-        }
         Ok(crate::context::LaunchContext {
             db_args: scope.args(&db)?,
             project,
-            initialized: configured.is_some(),
-            rules,
-            skills,
+            resources: self.catalog().context(Some(host))?,
         })
     }
 
@@ -238,7 +193,9 @@ pub fn allocate(
         manifest
     };
     ensure!(
-        manifest.project == project && manifest.actor == goal.owner && manifest.role == op.role,
+        crate::platform::same_path(&manifest.project, project)
+            && manifest.actor == goal.owner
+            && manifest.role == op.role,
         "参与身份或项目已变化"
     );
     let sequence: Id = db.query_row(

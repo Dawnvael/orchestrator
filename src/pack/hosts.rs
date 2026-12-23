@@ -37,11 +37,80 @@ fn registered(db: &Connection) -> Result<Vec<(String, PathBuf)>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn project_root(db: &Connection, host: &str) -> Result<Option<PathBuf>> {
+fn project_root(db: &Connection, host: &str) -> Result<Option<PathBuf>> {
     Ok(registered(db)?
         .into_iter()
         .find(|(name, _)| name == host)
         .map(|(_, path)| path))
+}
+
+// Both synchronization and launch use the same name collision and source checks.
+fn skill_sources(sources: &[resolver::Source]) -> Result<BTreeMap<String, (PathBuf, String)>> {
+    let mut desired = BTreeMap::new();
+    for (id, (record, _)) in resolver::effective(sources, "skill")? {
+        let (pack, skill) = id.split_once('/').context("Skill 名称无效")?;
+        let source = record.path.parent().context("Skill 路径无效")?;
+        ensure!(source.symlink_metadata()?.is_dir(), "Skill 目录无效");
+        ensure!(
+            desired
+                .insert(skill.to_owned(), (source.to_owned(), pack.to_owned()))
+                .is_none(),
+            "Skill 同名冲突 {skill}"
+        );
+    }
+    Ok(desired)
+}
+
+pub(super) fn bindings(
+    db: &Connection,
+    host: &str,
+    project: &Path,
+    sources: &[resolver::Source],
+    context: &mut super::ResourceContext,
+) -> Result<()> {
+    let Some(folder) = crate::host::adapter(host)?.skills_root() else {
+        return Ok(());
+    };
+    if let Some(root) = project_root(db, host)? {
+        ensure!(
+            crate::platform::same_path(&root, project),
+            "工作库已关联其他项目，请核对项目根目录"
+        );
+        context.initialized = true;
+    }
+    let base = project.join(folder).join("skills");
+    let mut stmt = db.prepare("SELECT destination,source FROM managed_skills")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let link = PathBuf::from(row.get::<_, String>(0)?);
+        if !link
+            .parent()
+            .is_some_and(|dir| crate::platform::same_path(dir, &base))
+        {
+            continue;
+        }
+        let source = PathBuf::from(row.get::<_, String>(1)?);
+        ensure!(
+            source.is_dir() && crate::platform::link_matches(&link, &source),
+            "Skill 链接已变化，请刷新资源包"
+        );
+        let name = link
+            .file_name()
+            .and_then(|v| v.to_str())
+            .context("Skill 名称无效")?;
+        context.skills.insert(name.to_owned(), source);
+    }
+    if context.initialized {
+        let effective = skill_sources(sources)?;
+        ensure!(
+            context.skills.len() == effective.len()
+                && effective
+                    .iter()
+                    .all(|(name, (path, _))| context.skills.get(name) == Some(path)),
+            "Skill 来源已变化，请运行 orch --as user pack sync"
+        );
+    }
+    Ok(())
 }
 
 impl Changes {
@@ -52,21 +121,12 @@ impl Changes {
         }
         let mut desired = BTreeMap::new();
         let mut roots = Vec::new();
-        let effective = resolver::effective(db, "skill")?;
+        let effective = skill_sources(&resolver::sources(db)?)?;
         for (host, root) in hosts {
             let folder = skills(&root, &host)?;
-            for (id, (record, _)) in &effective {
-                let (pack, skill) = id.split_once('/').context("Skill 名称无效")?;
-                let source = record
-                    .path
-                    .parent()
-                    .context("Skill 路径无效")?
-                    .to_path_buf();
-                ensure!(source.symlink_metadata()?.is_dir(), "Skill 目录无效");
+            for (skill, entry) in &effective {
                 ensure!(
-                    desired
-                        .insert(folder.join(skill), (source, pack.to_owned()))
-                        .is_none(),
+                    desired.insert(folder.join(skill), entry.clone()).is_none(),
                     "Skill 同名冲突 {skill}"
                 );
             }
@@ -83,7 +143,9 @@ impl Changes {
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         for (path, source) in &owned {
             ensure!(
-                roots.iter().any(|root| path.parent() == Some(root)),
+                roots.iter().any(|root| path
+                    .parent()
+                    .is_some_and(|dir| crate::platform::same_path(dir, root))),
                 "链接已超出项目目录"
             );
             let matches = crate::platform::link_matches(path, source);
@@ -136,7 +198,9 @@ pub fn init(db: &mut Connection, hosts: &[String], migrate: bool) -> Result<()> 
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut changes = Changes::default();
     ensure!(
-        registered(&tx)?.iter().all(|(_, saved)| saved == root),
+        registered(&tx)?
+            .iter()
+            .all(|(_, saved)| crate::platform::same_path(saved, root)),
         "此工作库已经关联其他项目"
     );
     crate::store::verify_project_root(&tx, root)?;
@@ -164,7 +228,7 @@ pub fn init(db: &mut Connection, hosts: &[String], migrate: bool) -> Result<()> 
             let path = root.join(config);
             if path.try_exists()? {
                 ensure!(
-                    path.symlink_metadata()?.is_file() && path.canonicalize()? == path,
+                    path.symlink_metadata()?.is_file() && crate::platform::real_path(&path)?,
                     "配置必须为项目中的普通文件"
                 );
                 let original = fs::read_to_string(&path)?;

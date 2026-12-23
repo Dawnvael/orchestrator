@@ -42,7 +42,8 @@ pub fn create_goal(
         .transpose()?;
     store.project_write(cwd, |tx| {
         store::once(tx, user, operation_id, &("create", payload), || {
-            let context = store::project_context(tx)?;
+            let catalog = pack::CatalogReader::new(tx);
+            let context = catalog.context(None)?.rules;
             let receipt = store::apply_change(
                 tx,
                 user,
@@ -53,7 +54,7 @@ pub fn create_goal(
                 },
             )?;
             let claim_event = if let Some((session, role)) = claim {
-                let fact = participation_in(pack::CatalogReader::new(tx), session, role, false)?;
+                let fact = participation_in(catalog, session, role, false)?;
                 let claimed = store::apply_change(
                     tx,
                     &owner,
@@ -116,7 +117,9 @@ fn participation_in(
     ensure!(!resume || role.is_none(), "恢复需沿用原角色");
     let participant = Session {
         session,
-        role_snapshot: role.map(|id| catalog.resolve("role", &id)).transpose()?,
+        role_snapshot: role
+            .map(|id| catalog.resolve(pack::Kind::Role.reference(&id)))
+            .transpose()?,
         terminal: None,
     };
     Ok(if resume {
@@ -124,37 +127,6 @@ fn participation_in(
     } else {
         Fact::Claim(participant)
     })
-}
-
-pub fn method(store: &Store, path: String, reason: String) -> Result<Method> {
-    if path.ends_with(".md") {
-        let absolute = std::path::Path::new(&path).canonicalize()?;
-        if let Some(dir) = absolute.parent().filter(|d| d.ends_with("playbooks"))
-            && let Some(root) = dir.parent()
-            && let Some(reference) = store.catalog().file_reference(root, &absolute)?
-        {
-            return method(store, reference, reason);
-        }
-        let content = std::fs::read_to_string(&path)?;
-        ensure!(!content.trim().is_empty(), "方法正文为空");
-        return Ok(Method {
-            revision: None,
-            path,
-            source: None,
-            version: pack::hash(&content),
-            content,
-            reason,
-            pack_version: None,
-        });
-    }
-    selected_method(store.catalog(), &method_id(path), reason)
-}
-
-pub fn method_id(path: String) -> String {
-    match path.as_str() {
-        "bug-fix" | "investigation" => format!("basic/{path}"),
-        _ => path,
-    }
 }
 
 /// Fingerprint the user's selection before resolving mutable pack files.
@@ -174,7 +146,9 @@ pub fn select_playbook(
             operation_id,
             &("select", target, id, reason),
             || {
-                let method = selected_method(pack::CatalogReader::new(tx), id, reason.to_owned())?;
+                let resource =
+                    pack::CatalogReader::new(tx).resolve(pack::Kind::Playbook.reference(id))?;
+                let method = Method::selected(resource, reason.to_owned());
                 let mut receipt = store::apply_change(
                     tx,
                     actor,
@@ -188,19 +162,6 @@ pub fn select_playbook(
                 Ok(receipt)
             },
         )
-    })
-}
-
-fn selected_method(catalog: pack::CatalogReader<'_>, id: &str, reason: String) -> Result<Method> {
-    let resource = catalog.resolve("playbook", id)?;
-    Ok(Method {
-        path: resource.reference,
-        source: resource.source,
-        reason,
-        revision: resource.revision,
-        version: resource.version,
-        pack_version: Some(resource.pack_version),
-        content: resource.content,
     })
 }
 

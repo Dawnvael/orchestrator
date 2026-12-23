@@ -4,7 +4,6 @@ use std::{
     env,
     fs::File,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[cfg(unix)]
@@ -39,23 +38,35 @@ pub fn lock_file(path: impl AsRef<Path>) -> std::io::Result<File> {
         .open(path)
 }
 
-pub fn open(path: impl AsRef<std::ffi::OsStr>) -> Result<()> {
-    let opener = if cfg!(windows) {
-        "explorer.exe"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let mut command = Command::new(opener);
-    command.arg(path);
-    if cfg!(windows) {
-        // Explorer may hand the request to another process and return a nonzero code.
-        command.spawn()?;
-    } else {
-        ensure!(command.status()?.success(), "无法打开目录或链接");
+/// Keep extended paths when shortening them would change Windows file semantics.
+pub use dunce::simplified as external_path;
+
+#[cfg(unix)]
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+/// A resolved destination alone cannot certify that the original path is safe.
+pub fn real_path(path: &Path) -> std::io::Result<bool> {
+    #[cfg(windows)]
+    for part in path.ancestors() {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if part.symlink_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(false);
+        }
     }
-    Ok(())
+    Ok(same_path(path, &path.canonicalize()?))
+}
+
+pub fn open_url(url: &str) -> Result<()> {
+    ensure!(url.starts_with("http://127.0.0.1:"), "需要本机追踪链接");
+    open_desktop(url.as_ref())
+}
+
+pub fn open_directory(path: &Path) -> Result<()> {
+    ensure!(path.is_dir() && real_path(path)?, "工作区路径已变化");
+    open_desktop(external_path(path).as_os_str())
 }
 
 #[cfg(test)]
@@ -74,6 +85,9 @@ mod tests {
         let link = root.path().join("link");
         link_directory(&source, &link)?;
         assert!(link_matches(&link, &source));
+        assert!(real_path(&source)?);
+        assert!(!real_path(&link)?);
+        assert!(!real_path(&link.join("data"))?);
         unlink_directory(&link)?;
         assert!(file.is_file());
         let path = root.path().join("test.lock");

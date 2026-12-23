@@ -1,6 +1,6 @@
 //! Maintenance routes are registered only for trusted user sessions.
 use super::*;
-use crate::pack::CatalogReader;
+use crate::pack::Maintenance;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -12,7 +12,7 @@ struct NamedPack {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PackChange {
-    action: crate::pack::maintenance::Operation,
+    action: crate::pack::Operation,
     path: Option<PathBuf>,
     name: Option<String>,
     #[serde(default)]
@@ -30,7 +30,8 @@ struct PackPath {
 #[serde(deny_unknown_fields)]
 struct Resource {
     /// role, playbook, skill, policy or lint
-    kind: String,
+    #[schemars(with = "String")]
+    kind: crate::pack::Kind,
     id: String,
 }
 
@@ -60,24 +61,9 @@ impl Server {
     fn maintenance(
         &self,
         user: bool,
-        f: impl FnOnce(CatalogReader<'_>) -> Result<Value>,
+        f: impl FnOnce(Maintenance<'_>) -> Result<Value>,
     ) -> CallToolResult {
-        self.with_store(|store| {
-            self.user()?;
-            let scope = store.scope()?;
-            if user && !scope.user() {
-                let home = scope.home.context("缺少用户工作目录")?;
-                let db = Store::open_existing(
-                    std::path::Path::new(store.path()?),
-                    &crate::project::Scope {
-                        home: Some(home),
-                        ..Default::default()
-                    },
-                )?;
-                return f(db.catalog());
-            }
-            f(store.catalog())
-        })
+        self.with_store(|store| Maintenance::with_scope(store, self.actor()?, user, f))
     }
 }
 
@@ -117,7 +103,9 @@ impl Server {
         annotations(read_only_hint = true)
     )]
     fn explain_resource(&self, Parameters(args): Parameters<Resource>) -> CallToolResult {
-        self.maintenance(false, |catalog| catalog.explain(&args.kind, &args.id))
+        self.maintenance(false, |catalog| {
+            catalog.explain(args.kind.reference(&args.id))
+        })
     }
 
     #[tool(
@@ -172,8 +160,8 @@ impl Server {
     fn maintain_playbook(&self, Parameters(args): Parameters<Playbook>) -> CallToolResult {
         self.maintenance(false, |catalog| match args.action {
             Edit::Diff => catalog.playbook_diff(&args.id),
-            Edit::Customize => catalog.playbook_copy(self.user()?, &args.id, false, None),
-            Edit::Promote => catalog.playbook_copy(self.user()?, &args.id, true, args.expected),
+            Edit::Customize => catalog.playbook_copy(&args.id, false, None),
+            Edit::Promote => catalog.playbook_copy(&args.id, true, args.expected),
         })
     }
 }

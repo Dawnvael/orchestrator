@@ -32,7 +32,7 @@ pub enum LintAction {
 pub fn manage(
     store: &mut Store,
     actor: Option<&Actor>,
-    kind: &str,
+    kind: pack::Kind,
     action: RuleAction,
 ) -> Result<()> {
     let enabled = matches!(action, RuleAction::Enable { .. });
@@ -41,12 +41,13 @@ pub fn manage(
         RuleAction::Enable { id } | RuleAction::Disable { id } => {
             store.change_rule(actor.context("需要 --as user")?, kind, &id, enabled)?;
             let state = if enabled { "已启用" } else { "已停用" };
+            let kind = kind.as_str();
             println!("{state} {kind} {id} · 新启动的托管进程使用当前配置");
             Ok(())
         }
         RuleAction::Active => {
             let mut context = store.context()?;
-            if kind == "lint" {
+            if kind == pack::Kind::Lint {
                 context.policies.clear();
             } else {
                 context.lints.clear();
@@ -59,7 +60,7 @@ pub fn manage(
 
 pub fn lint(store: &mut Store, actor: Option<&Actor>, action: LintAction) -> Result<()> {
     match action {
-        LintAction::Manage(action) => manage(store, actor, "lint", action),
+        LintAction::Manage(action) => manage(store, actor, pack::Kind::Lint, action),
         LintAction::Run { command } => {
             let context = store.context()?;
             ensure!(!context.lints.is_empty(), "没有已启用的 Lint");

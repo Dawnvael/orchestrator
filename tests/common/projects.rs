@@ -845,6 +845,23 @@ fn interactive_pack_maintenance_shares_cli_fingerprints() {
         )["source"],
         "project"
     );
+    let user_path = p.path().join("shared");
+    session.call(
+        "manage_pack",
+        json!({"action":"init","path":user_path,"user":true}),
+    );
+    p.put("shared/playbooks/other.md", "# global");
+    session.call(
+        "manage_pack",
+        json!({"action":"add","path":user_path,"user":true}),
+    );
+    let visible = session.call("list_resources", json!({"kind":"playbook"}));
+    let resources = visible["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 2);
+    assert_eq!(resources[0]["id"], "methods/fix");
+    assert_eq!(resources[0]["source"], "project");
+    assert_eq!(resources[1]["id"], "shared/other");
+    assert_eq!(resources[1]["source"], "user");
     p.put("methods/playbooks/fix.md", "# next");
     assert_eq!(
         session.call("diff_pack", json!({"name":"methods"}))["changed"],
@@ -916,4 +933,117 @@ fn interactive_owner_delegates_and_only_reviews_direct_reports() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(actors, ["A", "user"]);
+}
+
+#[test]
+fn external_service_choice_survives_repair_and_partial_uninstall() {
+    let p = Project::new();
+    let install = [
+        "install",
+        "--host",
+        "codex,claude",
+        "--without-basic",
+        "--service",
+        "external",
+    ];
+    let mut preview = install.to_vec();
+    preview.push("--dry-run");
+    output(&mut p.global_entry(&preview));
+    assert!(!p.path().join("user").exists());
+    output(&mut p.global_entry(&install));
+    output(&mut p.global_entry(&["install", "--host", "claude", "--repair"]));
+    output(&mut p.global_entry(&["uninstall", "--host", "codex"]));
+    let status = output(&mut p.global_entry(&["serve", "status"]));
+    assert!(status.contains("外部托管") && status.contains("离线"));
+    for args in [
+        &["serve", "restart"][..],
+        &["serve", "stop"],
+        &["headers"],
+        &["track", "--no-open"],
+    ] {
+        failure(&mut p.global_entry(args), "外部服务管理器");
+    }
+    assert!(!p.path().join("user/http").exists());
+    output(&mut p.global_entry(&["uninstall", "--host", "claude"]));
+    assert!(output(&mut p.global_entry(&["serve", "status"])).contains("按需启动"));
+}
+
+#[test]
+fn project_identity_survives_normal_and_extended_paths() {
+    let p = Project::new();
+    let dir = "含 空格 & Unicode";
+    p.in_dir(dir, &["project", "add"]);
+    let root = p.path().join(dir);
+    let db = rusqlite::Connection::open(p.path().join("user/orchestrator.sqlite3")).unwrap();
+    db.execute("UPDATE projects SET root=? WHERE id=1", [root.to_str()])
+        .unwrap();
+    p.in_dir(dir, &["project", "add", "."]);
+    assert_eq!(p.in_dir(dir, &["project", "list"]).lines().count(), 1);
+    p.in_dir(dir, &["--as", "user", "new", "A", "test", "proof"]);
+    assert!(
+        p.in_dir("", &["--project", root.to_str().unwrap(), "show", "1"])
+            .contains("test")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn systemd_helper_restart_and_uninstall_use_the_owned_job() {
+    let p = Project::new();
+    let profile = p.path().join("user profile");
+    let home = profile.join(".orchestrator");
+    let unit = p
+        .path()
+        .join("systemd/user/local.orchestrator.serve.service");
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    p.script(
+        "systemctl",
+        r#"
+case "$4" in
+show|daemon-reload) exit 0 ;;
+enable) touch "$HOME/enabled" ;;
+disable) rm "$HOME/enabled" ;;
+is-enabled) test -e "$HOME/enabled" ;;
+start)
+  echo started >> "$HOME/starts"
+  "$TEST_ORCH" serve --login </dev/null >/dev/null 2>&1 &
+  ;;
+*) exit 1 ;;
+esac"#,
+    );
+    let run = |args: &[&str]| {
+        output(
+            p.with_scripts(args)
+                .env("HOME", &profile)
+                .env("ORCH_HOME", &home)
+                .env("TEST_ORCH", env!("CARGO_BIN_EXE_orch"))
+                .env("ORCH_PORT", &port)
+                .env_remove("DISPLAY")
+                .env_remove("WAYLAND_DISPLAY")
+                .env_remove("CODEX_HOME"),
+        )
+    };
+    run(&["install", "--host", "codex", "--dry-run"]);
+    assert!(!unit.exists());
+    run(&["install", "--host", "codex", "--without-basic"]);
+    assert!(fs::read_to_string(&unit).unwrap().contains("serve --login"));
+    run(&["doctor", "--host", "codex"]);
+    run(&["serve", "restart"]);
+    run(&["serve", "stop"]);
+    run(&["headers"]);
+    assert_eq!(
+        fs::read_to_string(profile.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    run(&["uninstall", "--host", "codex"]);
+    assert!(!unit.exists() && !profile.join("enabled").exists());
+    assert!(run(&["serve", "status"]).contains("离线"));
 }

@@ -21,7 +21,7 @@ pub struct Receipt {
     pub recipient: Option<Id>,
 }
 
-pub use crate::pack::resource::Resource;
+pub(crate) use crate::pack::Resource;
 
 pub use crate::binding::Binding;
 
@@ -84,6 +84,20 @@ pub struct Method {
     pub version: String,
     pub reason: String,
     pub content: String,
+}
+
+impl Method {
+    pub fn selected(resource: Resource, reason: String) -> Self {
+        Self {
+            path: resource.reference,
+            source: resource.source,
+            reason,
+            revision: resource.revision,
+            version: resource.version,
+            pack_version: Some(resource.pack_version),
+            content: resource.content,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -183,14 +197,23 @@ impl Goal {
     }
 
     pub fn ensure_open(&self) -> Result<()> {
-        ensure!(!self.closed, "目标已关闭");
-        ensure!(!self.done(), "目标已完成");
+        ensure!(
+            !self.closed,
+            crate::fault::Fault::new("GOAL_ENDED", "目标已关闭")
+        );
+        ensure!(
+            !self.done(),
+            crate::fault::Fault::new("GOAL_ENDED", "目标已完成")
+        );
         Ok(())
     }
 
     pub fn ensure_running(&self) -> Result<()> {
         self.ensure_open()?;
-        ensure!(!self.paused(), "目标已暂停");
+        ensure!(
+            !self.paused(),
+            crate::fault::Fault::new("GOAL_PAUSED", "目标已暂停")
+        );
         Ok(())
     }
 
@@ -202,6 +225,17 @@ impl Goal {
         match self.phase() {
             Phase::InReview(request) => Some(request),
             _ => None,
+        }
+    }
+
+    /// Pausing is orthogonal to the delivery phase, including pending reviews.
+    pub fn phase_key(&self) -> &'static str {
+        match self.phase() {
+            Phase::Closed => "closed",
+            Phase::Assigned => "waiting",
+            Phase::Active => "active",
+            Phase::InReview(_) => "review",
+            Phase::Accepted => "done",
         }
     }
 

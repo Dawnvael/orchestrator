@@ -61,10 +61,11 @@ macOS、Linux 生成 `target/release/orch`，Windows 生成 `target\release\orch
 | --- | --- | --- | --- |
 | Skill 目录链接 | 符号链接 | 符号链接 | 目录符号链接，缺少权限时尝试 Junction |
 | 工作区权限 | 目录 0700、文件 0600 | 目录 0700、文件 0600 | 私有目录 DACL，子文件继承 |
-| 打开工作区 | open | xdg-open | Explorer |
+| 用户登录服务 | LaunchAgent | systemd --user | 当前用户计划任务 |
+| 打开页面和目录 | open | xdg-open | ShellExecuteW |
 | Lint 强制写保护 | 需要 sandbox-exec | 拒绝启用及受保护启动 | 拒绝启用及受保护启动 |
 
-当前版本已在 macOS 上进行 Herdr 联测，Linux 和 Windows x86_64 已完成交叉构建，仍需原生运行验证。
+三平台原生 CI 覆盖默认测试。真实 Herdr 联测需要本机安装 `hc`，可用 `cargo test --locked -- --include-ignored` 执行。
 
 ### 全局安装与升级
 
@@ -75,6 +76,10 @@ orch install --dry-run
 orch install
 orch doctor
 ```
+
+默认用户目录安装时，系统支持用户服务就注册登录启动，并在异常退出后尝试恢复。首次安装会打开追踪页并授权当前浏览器。缺少桌面时输出本机授权链接，追踪页可复制工作区路径。缺少用户服务管理器或使用自定义 `ORCH_HOME` 时，由 MCP 请求头助手或 `orch track` 按需启动。可用 `orch install --dry-run` 预览变更。
+
+自行托管时执行 `orch install --service external`，由外部管理器以同一用户运行前台命令 `orch serve`，设置相同的 `ORCH_HOME` 和 `ORCH_PORT`。MCP 与追踪页面只连接现有实例，启停和重启交给外部管理器。升级和修复保留此选择。需要切回内置管理时，先停止外部服务，再执行 `orch install --service auto`。
 
 默认检测 PATH 中的 Codex 和 Claude Code，也可指定 `--host codex,claude`。安装程序将两个内置入口写入用户工作目录的 `skills/`，链接到 Codex 的 `~/.agents/skills/` 和 Claude Code 的 `~/.claude/skills/`。全局指引只维护 `~/.codex/AGENTS.md` 与 `~/.claude/CLAUDE.md` 中带 orchestrator 标记的区块。安装同时向 Codex 的 `~/.codex/config.toml` 和 Claude Code 的 `~/.claude.json` 按所选宿主注册共享 HTTP MCP 地址和请求头助手。支持自定义 CODEX_HOME 和 CLAUDE_CONFIG_DIR。重开会话后通过自然语言使用。
 
@@ -291,11 +296,11 @@ read_resource({"kind":"playbook","id":"basic/bug-fix","section":"复现"})
 | 命令 | 用途 |
 | --- | --- |
 | `orch serve` | 前台运行两个入口。可用 `--web-port 18800` 指定 Web 端口 |
-| `orch serve status` | 查看后台进程和端口。项目进度仍用 `orch status` |
+| `orch serve status` | 查看管理方式、实际启动来源、后端发现的程序和监听端口 |
 | `orch serve stop` | 停止接收新请求，等待在途请求结束。下次调用可按需启动 |
-| `orch serve restart` | 在后台重启，默认沿用当前端口。可用 `--web-port` 更换 Web 端口。重启后请重新运行 `orch track` 获取新链接 |
+| `orch serve restart` | 按原管理方式重启登录服务或按需启动的实例，默认沿用当前端口。可用 `--web-port` 更换 Web 端口 |
 
-HTTP 交互会话在 `get_session` 中传入绝对工作目录 `cwd`，后续传项目编号 `project`。服务按请求核对已绑定的项目和承担者。用户凭据由宿主读取，托管进程由启动器注入独立的参与凭据。服务重启或宿主重新获取请求头时，交互会话重新核对项目和身份，按需恢复已有工作。
+HTTP 交互会话在 `get_session` 中传入绝对工作目录 `cwd`，绑定后可省略项目编号 `project`。服务按请求核对已绑定的项目和承担者。用户凭据由宿主读取，托管进程由启动器注入独立的参与凭据。服务重启或宿主重新获取请求头时，交互会话重新核对项目和身份，按需恢复已有工作。
 
 先核对 `get_session` 中的项目根目录和身份，再用 `get_context` 检查规则。未登记会话可浏览用户资源，查询本身不会登记项目。确认需要追踪工作后，若工作目录就是项目根，首次创建目标会自动登记。若工作目录与期望不符，先调用 `register_project` 指定绝对根路径。已绑定的会话固定项目，换项目请另开会话。
 
@@ -344,6 +349,10 @@ A 可以通过 `claim_goal` 认领，传入会话说明 `session` 和可选 `rol
 
 ### 重连、分页与写入重试
 
+用户说「继续上次的工作」时，先调用 `get_goal({"include":["runtime"]})`。省略目标编号时依次检查当前会话目标、已核实的终端和唯一可见且可完整读取的未结束目标。多个候选用 `get_tree` 核对。返回的 `phase`、`paused_by` 和 `runtime` 分别表示交付阶段、暂停来源和终端现场。按需附加 `resources`、`workspace` 或 `history`（最近 30 条），这些字段沿用独立查询的权限。
+
+`continuation` 提供接续建议。恢复参与需核对已有参与编号。经用户授权后，可用 `launch_agent({"target":12,"restart":true})` 检查原绑定及配置并恢复已退出的托管终端。收到 `LAUNCH_PENDING` 时先核实启动结果。目标已送审时保留验收请求。
+
 `get_session` 返回连接主体 `principal`、承担者 `participant`、默认读取身份 `read_as`、可见范围 `read_scope` 和可认领的承担者 `claim_owner`。能力标志描述入口条件，每次操作还要检查目标关系和状态。服务重启或交互凭据更新后，先核对项目，使用上次的 `target` 和 `participation_id` 调用 `restore_participation`。该编号取自最近一次认领或恢复事件，原参与者及终端绑定必须匹配。开启新的业务会话仍使用 `resume`。
 
 `get_history` 可传 `limit`（1 到 500）和 `after`（上一页返回的 `next_after`）。`next_after` 为空时本轮已读完。省略分页参数时保留原有完整历史。
@@ -379,7 +388,7 @@ orch --as A stop 1 basic/investigation '格式已核实'
 | 资源优先级 | [解析器](src/pack/resolver.rs)、[方法编辑](src/pack/edit.rs) | 查询按资源选来源，定制和提升由用户显式发起 |
 | 运行配置 | [配置层](src/config.rs)、[宿主选择](src/host.rs) | 合并默认偏好，核对指定宿主、模型和权限能力 |
 | 资源定义 | [pack.rs](src/pack.rs) | 管理本地包，调用[编译器](src/pack/compiler.rs)校验文档和关联，通过[宿主适配](src/pack/hosts.rs)管理原生技能链接 |
-| 资源接口 | [service.rs](src/pack/service.rs) | CLI 和 [MCP](src/mcp.rs) 共用文档解析和正文读取 |
+| 资源协议 | [协议类型](src/pack/protocol.rs)、[目录查询](src/pack/service.rs)、[上下文](src/pack/context.rs) | CLI 和 MCP 共用资源发现、引用解析和上下文组装，维护入口单独核验用户身份 |
 | 共享操作与查询 | [workflow.rs](src/workflow.rs)、[query.rs](src/query.rs) | 跨入口复用工作变更与查询范围 |
 | 项目规则 | [context.rs](src/context.rs)、[项目快照](src/store/rules.rs) | 按项目启用，管理规则原文、版本和适用根目录 |
 | 宿主适配 | [注册与启动计划](src/host.rs)、[Codex](src/host/codex.rs)、[Claude](src/host/claude.rs)、[Console](src/host/console.rs) | 将本次上下文映射为参数和原生文件。运行时由 [Lint](src/lint.rs) 施加目录写入限制 |
@@ -390,7 +399,7 @@ orch --as A stop 1 basic/investigation '格式已核实'
 | 消息投递 | [delivery.rs](src/delivery.rs) | 消息按目标暂存，监听终端空闲事件，恢复绑定后补发 |
 | 本地通信 | [rpc.rs](src/herdr/rpc.rs)、[连接池](src/herdr/pool.rs) | hc connect、JSON-RPC 握手、响应校验与事件订阅 |
 | 终端交互 | [herdr.rs](src/herdr.rs) | 以 hc 实例、终端地址、创建时间及托管标签核实现场 |
-| 用户级后端 | [服务入口](src/service.rs)、[实例管理](src/service/instance.rs) | 统一启动、发现和停止两个监听器，MCP 与 Web 分别鉴权和限制并发 |
+| 用户级后端 | [服务入口](src/service.rs)、[实例管理](src/service/instance.rs)、[登录服务](src/service/manager.rs) | 统一启动、发现和停止两个监听器，MCP 与 Web 分别鉴权和限制并发 |
 | 可视化追踪 | [只读快照](src/track.rs)、[浏览器界面](docs/track.html) | 按项目读取一致的业务快照，释放数据库事务后批量观察终端。 |
 | 运行观察 | [状态解析](src/herdr/observation.rs)、[终端展示](src/live.rs) | Herdr 提供宿主报告，查询模块按身份裁剪，CLI 和 MCP 共用状态语义 |
 | 命令入口 | [main.rs](src/main.rs) | 解析命令、显示结果、加载模板。console 和 CLI 共用写入校验 |
@@ -399,11 +408,14 @@ orch --as A stop 1 basic/investigation '格式已核实'
 
 ### 可视化追踪
 
-在本机终端运行 `orch track`，命令打开浏览器后退出，后台服务继续运行。`orch track --no-open` 仅输出访问链接。默认打开当前目录所属的最内层项目，在项目外默认选择最后登记的项目。可用 `orch track --project 12` 或 `orch --project 12 track` 指定初始项目。每个标签页独立选择项目，切换后重新加载页面会保留选择。直接打开[离线示例](docs/track.html)可体验交互。
+日常从浏览器书签进入。通过 `orch track` 打开页面时，优先定位当前终端唯一绑定的目标，再按工作目录匹配最内层项目。项目外只有一个项目时直接进入，多个项目时显示选择器。支持搜索名称或路径，以及在新标签页打开项目。
 
+默认 Web 地址优先使用 `http://127.0.0.1:18766/`。端口占用时自动选择可用端口，记录在用户目录供下次启动复用。`orch serve status` 显示实际地址。浏览器授权有效期 30 天。可用 `orch track` 重新授权。本机授权链接由 `orch track --no-open` 输出，请仅在本机使用。页面内「复制链接」提供普通目标地址，访问时仍要核验浏览器会话。
+
+- 直达目标可用 `orch track --project 12 --target 35` 或在已授权浏览器中访问 `/projects/12/goals/35`。运行页签可定位在线的 Herdr 终端，或打开目标所属的托管工作区。直接打开[离线示例](docs/track.html)可体验图形操作。
 - 点击概览圆环按项目状态筛选，选择根目标查看委托关系。完成数按整棵树统计，包含根目标。点击「需要关注」集中查看当前树的待验收、待认领、反馈、暂停和运行异常。
 - 拖动画布、滚轮缩放，点击分支按钮折叠子树。用 `⌘ K`、`Ctrl K` 或 `/` 搜索目标编号、标题、负责人或角色，点击节点查看验收、运行、历史与消息。
-- 切换项目或点击「刷新」时读取用户工作库并按需查询后台服务所在的 Herdr 实例。目标状态依据工作事件，终端状态依据本次观察。Web 默认使用动态端口，首次启动可用 `orch track --port 端口号` 指定。链接包含本次服务的只读凭据，可查看用户全部项目，请仅在本机使用。
+- 目标树按需观察终端，详情、运行、历史与消息随页签加载。每页展示 30 条历史或消息。手动刷新保留当前画布和选中目标，高亮与上次快照相比有变化的节点。可一键折叠已结束分支。
 
 ### 直属终端与运行状态
 

@@ -111,16 +111,24 @@ impl HostAdapter for Codex {
         plan.files.insert(".codex/config.toml".into(), text);
         plan.add_skills(".agents", spec);
         if spec.profile.mode == Mode::Workspace {
-            plan.args
-                .extend(["--cd".into(), layout.run.display().to_string()]);
+            plan.args.extend([
+                "--cd".into(),
+                crate::platform::external_path(&layout.run)
+                    .display()
+                    .to_string(),
+            ]);
             if spec.profile.access.as_deref() == Some("workspace-write") {
-                plan.args
-                    .extend(["--add-dir".into(), layout.project.display().to_string()]);
+                plan.args.extend([
+                    "--add-dir".into(),
+                    crate::platform::external_path(&layout.project)
+                        .display()
+                        .to_string(),
+                ]);
             }
             plan.args.push(format!(
                 "{}\n请先读取当前目录 AGENTS.md，项目位于 {}",
                 spec.task,
-                layout.project.display()
+                crate::platform::external_path(&layout.project).display()
             ));
         } else {
             plan.args.push(spec.project_prompt());

@@ -1,6 +1,18 @@
 use super::*;
-use crate::work::Actor;
+use crate::work::{Actor, Method};
 use clap::Subcommand;
+
+#[derive(Default, clap::Args)]
+pub struct Filter {
+    #[arg(long)]
+    pub pack: Option<String>,
+    #[arg(long)]
+    pub filter: Option<String>,
+    #[arg(long)]
+    pub offset: Option<usize>,
+    #[arg(long)]
+    pub limit: Option<usize>,
+}
 
 #[derive(Subcommand)]
 pub enum Action {
@@ -50,7 +62,7 @@ pub enum Browse {
     Explain {
         reference: String,
     },
-    List(service::Filter),
+    List(Filter),
     Show {
         reference: String,
         #[arg(long)]
@@ -214,17 +226,17 @@ pub fn manage(
     Ok(())
 }
 
-pub fn browse(catalog: CatalogReader<'_>, kind: &str, action: Browse) -> Result<()> {
+pub fn browse(catalog: CatalogReader<'_>, kind: Kind, action: Browse) -> Result<()> {
     let db = catalog.0;
     match action {
         Browse::Explain { reference } => println!(
             "{}",
-            serde_json::to_string_pretty(&resolver::explain(db, kind, &reference)?)?
+            serde_json::to_string_pretty(&resolver::explain(db, kind.as_str(), &reference)?)?
         ),
         Browse::List(filter) => {
             let keyword = filter.filter.unwrap_or_default().to_lowercase();
-            for item in service::Index::default()
-                .list(catalog, kind)?
+            for item in catalog
+                .discover(kind, &mut Index::default())?
                 .into_iter()
                 .filter(|item| {
                     filter
@@ -251,7 +263,7 @@ pub fn browse(catalog: CatalogReader<'_>, kind: &str, action: Browse) -> Result<
             revision,
         } => print!(
             "{}",
-            service::read(db, kind, &reference, revision.as_deref())?.content
+            service::read(db, kind.reference(&reference), revision.as_deref())?.content
         ),
     }
     Ok(())
@@ -284,7 +296,7 @@ pub fn playbook(
             print!("{}", super::edit::diff(catalog.0, &reference)?);
             return Ok(());
         }
-        PlaybookBrowse::Common(action) => return browse(catalog, "playbook", action),
+        PlaybookBrowse::Common(action) => return browse(catalog, Kind::Playbook, action),
         PlaybookBrowse::Outline {
             reference,
             revision,
@@ -298,4 +310,57 @@ pub fn playbook(
     let outline = service::outline(catalog.0, &reference, revision.as_deref(), node.as_deref())?;
     println!("{}", serde_json::to_string_pretty(&outline)?);
     Ok(())
+}
+
+fn file_reference(db: &Connection, root: &Path, file: &Path) -> Result<Option<String>> {
+    let pack = resolver::sources(db)?
+        .into_iter()
+        .find(|s| s.path == root)
+        .map(|s| format!("{}:{}", s.scope, s.name));
+    let Some(pack) = pack else {
+        ensure!(
+            !root.join("pack.toml").try_exists()?,
+            "请先用 --as user pack add 导入此资源包"
+        );
+        return Ok(None);
+    };
+    let name = file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("文件名无效")?;
+    valid(name)?;
+    Ok(Some(format!("{pack}/{name}")))
+}
+
+// Only the local CLI accepts standalone Markdown files and legacy short names.
+pub fn cli_method(catalog: CatalogReader<'_>, path: String, reason: String) -> Result<Method> {
+    if path.ends_with(".md") {
+        let absolute = std::path::Path::new(&path).canonicalize()?;
+        if let Some(dir) = absolute.parent().filter(|d| d.ends_with("playbooks"))
+            && let Some(root) = dir.parent()
+            && let Some(reference) = file_reference(catalog.0, root, &absolute)?
+        {
+            return cli_method(catalog, reference, reason);
+        }
+        let content = std::fs::read_to_string(&path)?;
+        ensure!(!content.trim().is_empty(), "方法正文为空");
+        return Ok(Method {
+            revision: None,
+            path,
+            source: None,
+            version: hash(&content),
+            content,
+            reason,
+            pack_version: None,
+        });
+    }
+    let resource = catalog.resolve(Kind::Playbook.reference(&cli_method_id(path)))?;
+    Ok(Method::selected(resource, reason))
+}
+
+pub fn cli_method_id(path: String) -> String {
+    match path.as_str() {
+        "bug-fix" | "investigation" => format!("basic/{path}"),
+        _ => path,
+    }
 }

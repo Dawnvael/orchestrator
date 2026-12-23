@@ -1,8 +1,24 @@
 //! Undo host configuration changes when a later operation fails.
 use anyhow::{Result, ensure};
-use std::{fs, io::Write, path::PathBuf};
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+};
+
+pub(crate) fn read_config(path: &Path) -> Result<Option<String>> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+        Ok(meta) => {
+            ensure!(meta.is_file(), "需要普通文件 {}", path.display());
+            Ok(Some(fs::read_to_string(path)?))
+        }
+    }
+}
 
 enum Undo {
+    Deleted(PathBuf, Vec<u8>),
     Unlink(PathBuf, PathBuf),
     Restore(PathBuf, PathBuf),
     Config(PathBuf, Vec<u8>, Option<Vec<u8>>),
@@ -15,6 +31,8 @@ impl Drop for Changes {
     fn drop(&mut self) {
         for change in self.0.drain(..).rev() {
             let result = match change {
+                Undo::Deleted(path, bytes) => crate::platform::create_private_file(&path)
+                    .and_then(|mut file| file.write_all(&bytes)),
                 Undo::Unlink(path, source) if crate::platform::link_matches(&path, &source) => {
                     crate::platform::unlink_directory(path)
                 }
@@ -37,6 +55,13 @@ impl Drop for Changes {
 }
 
 impl Changes {
+    pub fn remove_config(&mut self, path: PathBuf, old: Vec<u8>) -> Result<()> {
+        ensure!(fs::read(&path)? == old, "配置已变化，请重试");
+        fs::remove_file(&path)?;
+        self.0.push(Undo::Deleted(path, old));
+        Ok(())
+    }
+
     pub fn config(&mut self, path: PathBuf, bytes: Vec<u8>, old: Option<Vec<u8>>) -> Result<()> {
         let temp = path.with_extension(format!("orch-{}.tmp", std::process::id()));
         let mut file = crate::platform::create_private_file(&temp)?;

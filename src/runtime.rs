@@ -1,6 +1,7 @@
 //! Reserve in SQLite, cross the process boundary, then confirm by ticket.
 use crate::{
     herdr,
+    pack::{CatalogReader, Kind},
     store::{self, Launch, Store},
     work::*,
 };
@@ -69,7 +70,7 @@ pub fn bind(
         }
         let snapshot = if let Some(role) = role {
             ensure!(current.session.is_none(), "恢复需沿用原角色");
-            let snapshot = crate::pack::resolve(db, "role", &role)?;
+            let snapshot = CatalogReader::new(db).resolve(Kind::Role.reference(&role))?;
             binding.role = Some(role);
             Some(snapshot)
         } else {
@@ -163,10 +164,10 @@ fn start(
     }
     let adapter = crate::host::adapter(&host)?;
     let program = adapter.executable()?;
-    let context = store.launch_context(adapter.id(), adapter.skills_root())?;
+    let context = store.launch_context(adapter.id())?;
 
     if !adapter.builtin() {
-        crate::lint::command(&context.rules, program.as_ref())?;
+        crate::lint::command(&context.resources.rules, program.as_ref())?;
     }
     let previous = g
         .role_snapshot
@@ -216,10 +217,8 @@ fn start(
         );
         let snapshot = if let Some(snapshot) = &current.role_snapshot {
             Some(snapshot.clone())
-        } else if role.contains('/') {
-            Some(crate::pack::resolve(db, "role", &role)?)
         } else {
-            None
+            CatalogReader::new(db).launch_role(&role)?
         };
         let mut op = store::reserve(db, id, rpc.core.clone(), host, role, &actor.name)?;
         if let Some(snapshot) = snapshot {
@@ -370,7 +369,11 @@ pub fn worker(
     if crate::host::is_console(&b.host) {
         return crate::console(store, id, actor);
     }
-    let mut cmd = crate::lint::command(&current_rules, program.as_ref())?;
+    let mut cmd = if current_rules.lints.is_empty() {
+        crate::platform::host_command(std::path::Path::new(&program))?
+    } else {
+        crate::lint::command(&current_rules, program.as_ref())?
+    };
     let scope = store.scope()?;
     if scope.id > 0 {
         cmd.env("ORCH_PROJECT_ID", scope.id.to_string());
@@ -381,16 +384,28 @@ pub fn worker(
     }
     crate::herdr::pool::close_idle();
     crate::platform::foreground(
-        cmd.current_dir(&prepared.plan.cwd)
+        cmd.current_dir(crate::platform::external_path(&prepared.plan.cwd))
             .env("ORCH_MANAGED", "1")
             .env("ORCH_TICKET", ticket)
             .env("ORCH_ACTOR", &g.owner)
             .env("ORCH_TARGET", id.to_string())
             .env("ORCH_DB", path)
-            .env("ORCH_PROJECT", &prepared.layout.project)
-            .env("ORCH_WORKSPACE", &prepared.layout.root)
-            .env("ORCH_SCRATCH", prepared.layout.scratch())
-            .env("ORCH_RUN", &prepared.layout.run)
+            .env(
+                "ORCH_PROJECT",
+                crate::platform::external_path(&prepared.layout.project),
+            )
+            .env(
+                "ORCH_WORKSPACE",
+                crate::platform::external_path(&prepared.layout.root),
+            )
+            .env(
+                "ORCH_SCRATCH",
+                crate::platform::external_path(&prepared.layout.scratch()),
+            )
+            .env(
+                "ORCH_RUN",
+                crate::platform::external_path(&prepared.layout.run),
+            )
             .args(prepared.plan.args),
     )
 }

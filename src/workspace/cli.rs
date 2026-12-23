@@ -77,13 +77,13 @@ pub fn manage(store: &mut Store, actor: Option<&Actor>, action: Action) -> Resul
                     .clone(),
             };
             ensure!(
-                path.is_dir() && path.canonicalize()? == path,
+                path.is_dir() && crate::platform::real_path(&path)?,
                 "工作区路径已变化"
             );
-            if matches!(action, Action::Open { .. }) {
-                crate::platform::open(&path)?;
+            if matches!(action, Action::Open { .. }) && crate::platform::desktop_available() {
+                crate::platform::open_directory(&path)?;
             } else {
-                println!("{}", path.display());
+                println!("{}", crate::platform::external_path(&path).display());
             }
         }
         Action::Gc { dry_run, target } => {

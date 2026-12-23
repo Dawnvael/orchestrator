@@ -20,6 +20,30 @@ struct History {
     limit: Option<u32>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Include {
+    Runtime,
+    Resources,
+    Workspace,
+    History,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GoalQuery {
+    #[serde(default)]
+    as_user: bool,
+    /// 省略时优先使用当前目标、已核实的终端绑定或唯一未结束的本人目标。
+    target: Option<Id>,
+    #[serde(default)]
+    include: Vec<Include>,
+}
+
+fn resources(goal: &crate::work::Goal) -> Value {
+    json!({"role":goal.role_snapshot,"playbook":goal.method,"playbooks":goal.methods().collect::<Vec<_>>()})
+}
+
 #[tool_router(router = query_tools, vis="pub(super)")]
 impl Server {
     #[tool(
@@ -36,7 +60,7 @@ impl Server {
                 .map(|(id, goal)| {
                     json!({
                         "id": id, "parent": goal.parent, "title": goal.title,
-                        "owner": goal.owner, "status": goal.status(),
+                        "owner": goal.owner, "status": goal.status(), "phase":goal.phase_key(),
                         "paused_by": goal.paused_by, "closed": goal.closed,
                         "replacement": goal.replacement, "predecessor": goal.predecessor,
                         "pending_feedback_count": view.pending_feedback_count(*id)
@@ -52,46 +76,64 @@ impl Server {
     }
 
     #[tool(
-        description = "读取目标、交付、反馈、消息及直属下级进展。",
+        description = "读取目标和接续建议。继续工作时 include 传入 runtime，按需加 resources、workspace、history（最近 30 条）。建议只供判断，执行需核实授权。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    fn get_goal(&self, Parameters(args): Parameters<Target>) -> CallToolResult {
+    fn get_goal(&self, Parameters(args): Parameters<GoalQuery>) -> CallToolResult {
         self.query(|store| {
-            let id = self.target(args.target)?;
-            let view = View::for_target(store, self.reader(args.as_user)?,id,true)?;
-            let current = view.get(id)?;
-            let children = view
-                .goals
-                .iter()
-                .filter(|(_, child)| child.parent == id)
-                .map(|(number, child)| {
-                    json!({
-                        "id": number, "title": child.title,
-                        "status": child.status(), "request": child.request(),
-                        "pending_feedback_count": view.pending_feedback_count(*number)
-                    })
-                })
-                .collect::<Vec<_>>();
-            let participation_id = if view.full(id) {store.participation_id(id)?} else {None};
-            let messages = if view.full(id) {
-                store.messages(id)?
-            } else {
-                vec![]
+            let reader = self.reader(args.as_user)?;
+            let id = match args.target.or(self.default_target()) {
+                Some(id) => id,
+                None => View::load(store, reader)?.candidate(self.terminal.as_deref())?,
             };
-            Ok(json!({
-                "participation_id": participation_id,
-                "id": id, "parent": current.parent, "owner": current.owner,
-                "title": current.title,"slug":current.slug, "check": current.check, "why": current.why,
-                "status": current.status(), "plan": current.plan, "feedback": current.pending,
-                "paused_by": current.paused_by, "closed": current.closed,
-                "replacement": current.replacement, "predecessor": current.predecessor,
-                "pending_feedback_count": view.pending_feedback_count(id),
-                "result": current.result, "evidence": current.evidence, "request": current.request(),
-                "children": children, "messages": messages,
-                "role": current.role_snapshot.as_ref().map(|role| &role.reference),
-                "playbooks": current.methods().map(|m| &m.path).collect::<Vec<_>>(),
-                "playbook": current.method.as_ref().map(|method| &method.path)
-            }))
+            let view = View::for_target(store, reader, id, true)?;
+            let goal = view.get(id)?;
+            let mut detail = view.detail(id)?;
+            if self.interactive
+                && view.full(id)
+                && let Some(link) = crate::service::goal_url(&store.scope()?, id)
+            {
+                detail["tracking_url"] = json!(link);
+            }
+            if view.full(id) {
+                detail["messages"] = json!(store.messages(id)?);
+                detail["participation_id"] = json!(store.participation_id(id)?);
+            } else {
+                detail["messages"] = json!([]);
+                detail["participation_id"] = Value::Null;
+            }
+            if args.include.iter().any(|item| *item != Include::Runtime) {
+                view.private(id)?;
+            }
+            let runtime = args
+                .include
+                .contains(&Include::Runtime)
+                .then(|| view.runtime(id))
+                .transpose()?;
+            detail["continuation"] = view.continuation(
+                id,
+                crate::query::Participation {
+                    actor: reader,
+                    interactive: self.interactive,
+                    enrolled: self.participant.get().is_some(),
+                    terminal: self.terminal.as_deref(),
+                },
+                store.pending_launch(id)?.is_some(),
+                runtime.as_ref().map(|rows| &rows[0].telemetry),
+            )?;
+            if let Some(entries) = runtime {
+                detail["runtime"] = json!({"target":id,"goals":entries});
+            }
+            if args.include.contains(&Include::Resources) {
+                detail["resources"] = resources(goal);
+            }
+            if args.include.contains(&Include::Workspace) {
+                detail["workspace"] = crate::workspace::details(store, id)?;
+            }
+            if args.include.contains(&Include::History) {
+                detail["history"] = store.recent_history(id)?;
+            }
+            Ok(detail)
         })
     }
 
@@ -115,9 +157,9 @@ impl Server {
     fn get_goal_resources(&self, Parameters(args): Parameters<Target>) -> CallToolResult {
         self.query(|store| {
             let id = self.target(args.target)?;
-            let view = View::for_target(store,self.reader(args.as_user)?,id,false)?;
+            let view = View::for_target(store, self.reader(args.as_user)?, id, false)?;
             let current = view.private(id)?;
-            Ok(json!({"role":current.role_snapshot,"playbook":current.method,"playbooks":current.methods().collect::<Vec<_>>()}))
+            Ok(resources(current))
         })
     }
 }

@@ -95,7 +95,44 @@ pub(super) fn diff(db: &Connection, name: &str, refresh: bool) -> Result<Report>
     })
 }
 
-impl CatalogReader<'_> {
+/// A maintenance handle is created only after checking the operator identity.
+/// A plain CatalogReader cannot change a pack or synchronize host files.
+#[derive(Clone, Copy)]
+pub struct Maintenance<'a> {
+    db: &'a Connection,
+    actor: &'a crate::work::Actor,
+}
+
+impl Maintenance<'_> {
+    pub fn with_scope(
+        store: &crate::store::Store,
+        actor: &crate::work::Actor,
+        user: bool,
+        operation: impl FnOnce(Maintenance<'_>) -> Result<Value>,
+    ) -> Result<Value> {
+        actor.authorize("user", None)?;
+        let scope = store.scope()?;
+        // A user-level operation must not rebind the caller's project connection.
+        let user_store;
+        let catalog = if user && !scope.user() {
+            let home = scope.home.context("缺少用户工作目录")?;
+            user_store = crate::store::Store::open_existing(
+                Path::new(store.path()?),
+                &crate::project::Scope {
+                    home: Some(home),
+                    ..Default::default()
+                },
+            )?;
+            user_store.catalog()
+        } else {
+            store.catalog()
+        };
+        operation(Maintenance {
+            db: catalog.0,
+            actor,
+        })
+    }
+
     pub fn manage(
         self,
         operation: Operation,
@@ -111,7 +148,7 @@ impl CatalogReader<'_> {
                     init(&path)?;
                     Ok(json!({"path":path}))
                 } else {
-                    let c = add(self.0, &path)?;
+                    let c = add(self.db, &path)?;
                     Ok(json!({"name":c.meta.name,"path":path}))
                 }
             }
@@ -120,21 +157,25 @@ impl CatalogReader<'_> {
                 let name = name.context("缺少包名")?;
                 valid(&name)?;
                 if matches!(operation, Operation::Remove) {
-                    repository::remove(self.0, &name)?;
+                    repository::remove(self.db, &name)?;
                 } else {
-                    repository::set_enabled(self.0, &name, matches!(operation, Operation::Enable))?;
+                    repository::set_enabled(
+                        self.db,
+                        &name,
+                        matches!(operation, Operation::Enable),
+                    )?;
                 }
                 Ok(json!({"name":name}))
             }
         }
     }
     pub fn user_scope(self) -> Result<bool> {
-        Ok(crate::store::scope(self.0)?.user())
+        Ok(crate::store::scope(self.db)?.user())
     }
     pub fn packs(self, name: Option<&str>) -> Result<Value> {
         let (level, plain) = resolver::split(name.unwrap_or_default())?;
         let mut items = vec![];
-        for source in resolver::sources(self.0)? {
+        for source in resolver::sources(self.db)? {
             if name.is_some() && (plain != source.name || level.is_some_and(|l| l != source.scope))
             {
                 continue;
@@ -149,32 +190,26 @@ impl CatalogReader<'_> {
         Ok(json!({"packs":items}))
     }
 
-    pub fn explain(self, kind: &str, id: &str) -> Result<Value> {
-        resolver::explain(self.0, kind, id)
+    pub fn explain(self, reference: ResourceRef<'_>) -> Result<Value> {
+        resolver::explain(self.db, reference.kind.as_str(), reference.id)
     }
     pub fn check_pack(self, path: &Path) -> Result<Value> {
         let c = load(path)?;
-        resolver::validate(self.0, &c)?;
+        resolver::validate(self.db, &c)?;
         Ok(json!({"name":c.meta.name,"resources":c.entries.len()}))
     }
     pub fn diff_pack(self, name: &str, refresh: bool) -> Result<Value> {
-        Ok(serde_json::to_value(diff(self.0, name, refresh)?)?)
+        Ok(serde_json::to_value(diff(self.db, name, refresh)?)?)
     }
     pub fn sync_skills(self) -> Result<()> {
-        ensure!(!crate::store::scope(self.0)?.user(), "请先登记项目");
-        hosts::sync(self.0.unchecked_transaction()?)
+        ensure!(!crate::store::scope(self.db)?.user(), "请先登记项目");
+        hosts::sync(self.db.unchecked_transaction()?)
     }
-    pub fn playbook_copy(
-        self,
-        actor: &crate::work::Actor,
-        id: &str,
-        promote: bool,
-        expected: Option<String>,
-    ) -> Result<Value> {
-        let path = edit::copy(self.0, Some(actor), id, promote, expected)?;
+    pub fn playbook_copy(self, id: &str, promote: bool, expected: Option<String>) -> Result<Value> {
+        let path = edit::copy(self.db, Some(self.actor), id, promote, expected)?;
         Ok(json!({"path":path}))
     }
     pub fn playbook_diff(self, id: &str) -> Result<Value> {
-        Ok(json!({"diff":edit::diff(self.0,id)?}))
+        Ok(json!({"diff":edit::diff(self.db,id)?}))
     }
 }

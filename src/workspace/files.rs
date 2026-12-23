@@ -10,7 +10,7 @@ use std::{
 
 fn directory(path: &Path) -> Result<()> {
     ensure!(
-        path.symlink_metadata()?.is_dir() && path.canonicalize()? == path,
+        path.symlink_metadata()?.is_dir() && crate::platform::real_path(path)?,
         "工作区路径无效或含链接 {}",
         path.display()
     );

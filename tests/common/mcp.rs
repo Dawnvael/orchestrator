@@ -86,6 +86,15 @@ fn progressive_disclosure_and_live_updates() {
     let tools = client.request("tools/list", json!({}));
     assert!(!tools.to_string().contains("get_skill"));
     assert!(!tools.to_string().contains("list_skills"));
+    assert!(!tools.to_string().contains("manage_pack"));
+    assert_eq!(
+        client.call("list_resources", json!({"kind":"role"}))["resources"],
+        json!([])
+    );
+    assert_eq!(
+        client.call("get_context", json!({})),
+        json!({"policies":[],"lints":[]})
+    );
     project.run(&["--as", "user", "pack", "init", "demo"]);
     let pack = project.path().join("demo");
     fs::write(pack.join("roles/dev.md"), "# 工程师\n## 职责\n实现").unwrap();
@@ -102,15 +111,33 @@ fn progressive_disclosure_and_live_updates() {
     let list = client.text("list_resources", json!({"kind":"playbook"}));
     assert_eq!(list.lines().count(), 15);
     assert!(!list.contains("检查"));
+    let entries = client.call("list_resources", json!({"kind":"playbook"}));
+    assert_eq!(entries["resources"].as_array().unwrap().len(), 15);
+    assert_eq!(entries["resources"][0]["kind"], "playbook");
+    assert!(!entries.to_string().contains("检查"));
     let inspect = client.text(
         "inspect_resources",
         json!({"kind":"playbook","ids":["demo/task2","demo/task1"]}),
     );
     assert!(inspect.find("task2").unwrap() < inspect.find("task1").unwrap());
     assert!(inspect.contains("复现") && !inspect.contains("检查"));
+    let overview = client.call(
+        "inspect_resources",
+        json!({"kind":"playbook","ids":["demo/task2","demo/task1"]}),
+    );
+    assert_eq!(overview["resources"][0]["id"], "demo/task2");
+    assert_eq!(
+        overview["resources"][0]["sections"],
+        json!(["复现", "定位"])
+    );
+    assert!(!overview.to_string().contains("检查"));
     let read = json!({"kind":"playbook","id":"demo/task2","section":"复现"});
     let section = client.text("read_resource", read.clone());
     assert!(section.contains("检查 A") && !section.contains("检查 B"));
+    let metadata = client.call("read_resource", read.clone());
+    assert_eq!(metadata["section"], "复现");
+    assert_eq!(metadata["source"], "project");
+    assert_eq!(metadata["pack_version"], "0.1.0");
     project.run(&["--as", "user", "new", "A", "test", "proof"]);
     client.call(
         "claim_goal",
@@ -144,6 +171,7 @@ fn progressive_disclosure_and_live_updates() {
             .contains("暂无")
     );
     let pinned = client.call("get_goal_resources", json!({"target":1}));
+    assert_eq!(pinned["playbook"]["version"], metadata["hash"]);
     assert!(
         pinned["playbook"]["content"]
             .as_str()
@@ -307,6 +335,37 @@ fn mcp_launch_and_bound_identity() {
     assert_eq!(
         owner.call("get_goal", json!({"target":2}))["status"],
         "完成"
+    );
+}
+
+#[test]
+fn local_playbook_files_and_legacy_names_stay_cli_only() {
+    let p = Project::new();
+    p.run(&["--as", "user", "new", "A", "root", "check"]);
+    p.run(&["--as", "A", "claim", "1", "manual"]);
+    let mut client = Client::connect(&p, "A");
+    fs::write(p.path().join("one-off.md"), "Local notes").unwrap();
+    p.run(&["--as", "A", "use", "1", "one-off.md", "local"]);
+    let local = client.call("get_goal_resources", json!({"target":1}));
+    assert_eq!(local["playbook"]["content"], "Local notes");
+    assert!(local["playbook"]["pack_version"].is_null());
+
+    p.run(&["--as", "user", "pack", "init", "basic"]);
+    fs::write(p.path().join("basic/playbooks/bug-fix.md"), "Example").unwrap();
+    p.run(&["pack", "add", "basic"]);
+    for id in ["bug-fix", "one-off.md"] {
+        client.denied(
+            "use_playbook",
+            json!({"target":1, "id":id, "reason":"test"}),
+        );
+    }
+    p.run(&["--as", "A", "use", "1", "bug-fix", "legacy"]);
+    let selected = client.call("get_goal_resources", json!({"target":1}));
+    assert_eq!(selected["playbook"]["path"], "basic/bug-fix");
+    p.run(&["--as", "A", "stop", "1", "bug-fix", "done"]);
+    assert_eq!(
+        local,
+        client.call("get_goal_resources", json!({"target":1}))
     );
 }
 
@@ -563,4 +622,41 @@ fn upgrade_v2_retains_events_and_accepts_repeatable_writes() {
             .unwrap(),
         3
     );
+}
+
+#[test]
+fn continuation_is_read_only_and_private_includes_respect_visibility() {
+    let p = Project::new();
+    p.run(&["--as", "user", "new", "A", "first", "check"]);
+    let mut client = Client::start(p.orch(&["mcp", "--interactive"]));
+    let fresh = client.call("get_goal", json!({}));
+    assert_eq!(fresh["continuation"]["action"], "claim_goal");
+    p.run(&["--as", "A", "claim", "1", "manual"]);
+    let detail = client.call(
+        "get_goal",
+        json!({"include":["history","workspace","resources","runtime"]}),
+    );
+    assert_eq!(detail["continuation"]["action"], "restore_participation");
+    assert_eq!(detail["runtime"]["goals"][0]["state"], "unbound");
+    assert_eq!(detail["history"]["items"][0]["action"], "claim");
+    assert_eq!(detail["workspace"]["target"], 1);
+    assert_eq!(detail["resources"]["playbooks"], json!([]));
+    assert!(client.call("get_session", json!({}))["participant"].is_null());
+    p.run(&["--as", "A", "delegate", "1", "B", "child", "why", "proof"]);
+    client.denied("get_goal", json!({}));
+    let mut parent = Client::connect(&p, "A");
+    for field in ["history", "workspace", "resources"] {
+        parent.denied("get_goal", json!({"target":2,"include":[field]}));
+    }
+    p.run(&["--as", "B", "claim", "2", "manual"]);
+    p.run(&["--as", "B", "submit", "2", "ready", "pass"]);
+    p.run(&["--as", "user", "pause", "2", "checking"]);
+    let paused = client.call("get_goal", json!({"target":2}));
+    assert_eq!(paused["phase"], "review");
+    assert_eq!(paused["paused_by"], json!([2]));
+    assert_eq!(paused["continuation"]["action"], "continue_goal");
+    p.run(&["--as", "user", "continue", "2"]);
+    let review = client.call("get_goal", json!({"target":2}));
+    assert_eq!(paused["request"], review["request"]);
+    assert!(review["continuation"]["action"].is_null());
 }

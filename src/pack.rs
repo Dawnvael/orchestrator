@@ -1,25 +1,36 @@
-use resource::Resource;
+//! Orchestrator consumes the typed resource protocol through CatalogReader.
+//! Adapters and maintenance have their own entry points. Storage and lookup stay private.
 mod cli;
+mod compiler;
+mod context;
 mod edit;
-pub(crate) mod maintenance;
-pub mod resource;
-use anyhow::{Context, Result, ensure};
-pub use cli::{Action, Browse, PlaybookBrowse, browse, manage, playbook};
+mod hosts;
+mod maintenance;
+mod protocol;
+mod repository;
+mod resolver;
+mod service;
 
+pub(crate) use cli::{
+    Action, Browse, PlaybookBrowse, browse, cli_method, cli_method_id, manage, playbook,
+};
+pub(crate) use hosts::{init as init_hosts, sync as sync_hosts};
+pub(crate) use maintenance::{Maintenance, Operation};
+pub(crate) use protocol::{
+    ActiveLint, Inspection, Kind, ProjectContext, Resource, ResourceContext, ResourceRef, Summary,
+};
+pub(crate) use resolver::user_pack_exists;
+pub(crate) use service::Index;
+
+use crate::fingerprint as hash;
+use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
-
-mod compiler;
-pub mod hosts;
-mod repository;
-pub(crate) mod resolver;
-pub mod service;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -163,10 +174,6 @@ fn load_kind(path: &Path, selected: Option<&str>) -> Result<Catalog> {
     })
 }
 
-pub fn hash(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text))
-}
-
 fn installed(db: &Connection, name: &str) -> Result<Installed> {
     let (path, enabled, revision, body) = db
         .query_row(
@@ -198,36 +205,6 @@ fn names(db: &Connection, enabled_only: bool) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn resolve(db: &Connection, kind: &str, reference: &str) -> Result<Resource> {
-    service::read(db, kind, reference, None)
-}
-
-fn file_reference(db: &Connection, root: &Path, file: &Path) -> Result<Option<String>> {
-    let pack = resolver::sources(db)?
-        .into_iter()
-        .find(|s| s.path == root)
-        .map(|s| format!("{}:{}", s.scope, s.name));
-    let Some(pack) = pack else {
-        ensure!(
-            !root.join("pack.toml").try_exists()?,
-            "请先用 --as user pack add 导入此资源包"
-        );
-        return Ok(None);
-    };
-    let name = file
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .context("文件名无效")?;
-    valid(name)?;
-    Ok(Some(format!("{pack}/{name}")))
-}
-
-pub fn validate_policy(id: &str, content: &str) -> Result<()> {
-    compiler::parse(&format!("policy/{id}"), content)?;
-    ensure!(!content.trim().is_empty(), "规则正文为空");
-    Ok(())
-}
-
 /// Read-only catalog access for workflows and MCP.
 #[derive(Clone, Copy)]
 pub struct CatalogReader<'a>(&'a Connection);
@@ -235,17 +212,5 @@ pub struct CatalogReader<'a>(&'a Connection);
 impl<'a> CatalogReader<'a> {
     pub(crate) fn new(db: &'a Connection) -> Self {
         Self(db)
-    }
-
-    pub fn resolve(self, kind: &str, reference: &str) -> Result<Resource> {
-        resolve(self.0, kind, reference)
-    }
-
-    pub fn file_reference(self, root: &Path, file: &Path) -> Result<Option<String>> {
-        file_reference(self.0, root, file)
-    }
-
-    pub fn project_root(self, host: &str) -> Result<Option<PathBuf>> {
-        hosts::project_root(self.0, host)
     }
 }

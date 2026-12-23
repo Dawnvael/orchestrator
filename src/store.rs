@@ -2,14 +2,15 @@
 use crate::work::*;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+pub(crate) mod activity;
 mod control;
 mod events;
 mod operation;
 pub(crate) use events::append;
 use events::load;
-pub(crate) use events::{apply_change, read_snapshot};
+pub(crate) use events::{apply_change, read_one, read_snapshot};
 pub(crate) use operation::once;
-pub(crate) use rules::project_context;
+pub(crate) use rules::pinned_rules;
 use std::{path::Path, time::Duration};
 
 mod rules;
@@ -61,13 +62,18 @@ impl Store {
         ensure!(empty, "已有数据或已导入");
         scoped::import(&tx, id, path)?;
         verify_project_root(&tx, root)?;
-        let foreign_workspace:bool=tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workspaces WHERE json_extract(manifest,'$.project') IS NOT ?)",
-            [root.to_str()], |row|row.get(0),
-        )?;
-        ensure!(!foreign_workspace, "工作区属于其他项目");
+        {
+            let mut roots =
+                tx.prepare("SELECT DISTINCT json_extract(manifest,'$.project') FROM workspaces")?;
+            for saved in roots.query_map([], |r| r.get::<_, String>(0))? {
+                ensure!(
+                    crate::platform::same_path(Path::new(&saved?), root),
+                    "工作区属于其他项目"
+                );
+            }
+        }
         events::synchronize(&tx)?;
-        crate::pack::hosts::sync(tx)
+        crate::pack::sync_hosts(tx)
     }
 
     pub fn scope(&self) -> Result<crate::project::Scope> {
@@ -100,7 +106,7 @@ impl Store {
     }
 
     pub fn init_hosts(&mut self, hosts: &[String], migrate: bool) -> Result<()> {
-        crate::pack::hosts::init(&mut self.0, hosts, migrate)
+        crate::pack::init_hosts(&mut self.0, hosts, migrate)
     }
 
     pub fn path(&self) -> Result<&str> {

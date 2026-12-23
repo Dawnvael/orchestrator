@@ -1,6 +1,6 @@
 //! Discovery and lifecycle for the local backend. Only the process holding
 //! serve.lock publishes endpoints. start.lock serializes background launches.
-use super::random;
+use super::{manager, random};
 use crate::{mcp::http, platform};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -23,8 +23,20 @@ pub fn port() -> Result<u16> {
     Ok(port)
 }
 
+#[derive(Default, Serialize, Deserialize, PartialEq)]
+enum Owner {
+    #[default]
+    OnDemand,
+    Foreground,
+    Login,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Instance {
+    #[serde(default)]
+    owner: Owner,
+    #[serde(default)]
+    programs: Option<Vec<String>>,
     pid: u32,
     mcp_port: u16,
     pub web_port: u16,
@@ -35,6 +47,26 @@ pub(super) struct Instance {
 impl Instance {
     pub fn new(mcp_port: u16, web_port: u16) -> Result<Self> {
         Ok(Self {
+            owner: if env::var_os("ORCH_LOGIN_SERVICE").is_some() {
+                Owner::Login
+            } else if env::var_os("ORCH_BACKGROUND").is_some() {
+                Owner::OnDemand
+            } else {
+                Owner::Foreground
+            },
+            programs: Some(
+                ["codex", "claude", "hc", "herdr-app"]
+                    .into_iter()
+                    .filter(|name| {
+                        if *name == "hc" {
+                            crate::herdr::executable().is_ok()
+                        } else {
+                            platform::executable(name).is_ok()
+                        }
+                    })
+                    .map(str::to_owned)
+                    .collect(),
+            ),
             pid: std::process::id(),
             mcp_port,
             web_port,
@@ -128,10 +160,11 @@ fn connect(port: u16) -> std::io::Result<TcpStream> {
 }
 
 pub fn diagnose(home: &Path) -> Result<()> {
+    manager::describe(home)?;
     let Some(active) = active_port(home) else {
         println!(
-            "HTTP MCP · {} · 离线，首次连接时按需启动",
-            http::url(port()?)
+            "HTTP MCP · {} · 离线",
+            http::url(manager::configured_port(home)?.unwrap_or(port()?))
         );
         return Ok(());
     };
@@ -139,22 +172,71 @@ pub fn diagnose(home: &Path) -> Result<()> {
     println!("HTTP MCP · {} · 在线", http::url(active));
     let instance = Instance::read(home, active)?;
     connect(instance.web_port).context("Web 端口未就绪")?;
+    let actual = match instance.owner {
+        Owner::OnDemand => "按需启动",
+        Owner::Login => "登录服务",
+        Owner::Foreground => "前台或外部管理器",
+    };
+    println!("实际启动方式 · {actual}");
+    if let Some(programs) = instance.programs {
+        println!("后端发现程序 · {}", programs.join("、"));
+    }
     println!(
-        "Web · 127.0.0.1:{} · 在线 · PID {} · orch track 打开",
+        "Web · http://127.0.0.1:{}/ · 在线 · PID {}",
         instance.web_port, instance.pid
     );
     Ok(())
 }
 
-fn start_lock(home: &Path) -> Result<fs::File> {
+pub(super) fn start_lock(home: &Path) -> Result<fs::File> {
     fs::create_dir_all(home)?;
     let file = platform::lock_file(home.join("start.lock"))?;
     file.lock()?;
     Ok(file)
 }
 
+fn current(home: &Path) -> Result<Option<Instance>> {
+    active_port(home)
+        .map(|p| Instance::read(home, p))
+        .transpose()
+}
+
+pub(super) fn foreground(home: &Path) -> Result<bool> {
+    Ok(current(home)?.is_some_and(|i| i.owner == Owner::Foreground))
+}
+
+pub(super) fn stop_login(home: &Path) -> Result<()> {
+    if let Some(instance) = current(home)?
+        && instance.owner == Owner::Login
+    {
+        instance.shutdown(home)?;
+    }
+    Ok(())
+}
+
+pub(super) fn stop_owned(home: &Path) -> Result<()> {
+    if let Some(instance) = current(home)?
+        && instance.owner != Owner::Foreground
+    {
+        instance.shutdown(home)?;
+    }
+    Ok(())
+}
+
+pub(super) fn handoff(home: &Path) -> Result<()> {
+    let existing = current(home)?;
+    match &existing {
+        Some(i) if i.owner != Owner::OnDemand => return Ok(()),
+        None if locked(home) => return Ok(()),
+        _ => {}
+    }
+    let port = manager::configured_port(home)?.context("缺少登录服务端口")?;
+    launch(home, port, 0, existing.as_ref())
+}
+
 pub fn stop(home: &Path) -> Result<()> {
     let _lock = start_lock(home)?;
+    ensure!(!manager::external(home)?, "请使用外部服务管理器停止后端");
     if let Some(port) = active_port(home) {
         Instance::read(home, port)?.shutdown(home)?;
         println!("后端已停止");
@@ -166,10 +248,17 @@ pub fn stop(home: &Path) -> Result<()> {
 
 pub fn restart(home: &Path, web_port: Option<u16>) -> Result<()> {
     let _lock = start_lock(home)?;
-    let current = active_port(home)
-        .map(|p| Instance::read(home, p))
-        .transpose()?;
-    let port = current.as_ref().map(|i| i.mcp_port).map_or_else(port, Ok)?;
+    let current = current(home)?;
+    ensure!(
+        !manager::external(home)?
+            && !current
+                .as_ref()
+                .is_some_and(|i| i.owner == Owner::Foreground),
+        "请使用原前台命令或外部服务管理器重启后端"
+    );
+    let port = manager::configured_port(home)?
+        .or_else(|| current.as_ref().map(|i| i.mcp_port))
+        .map_or_else(port, Ok)?;
     let previous_web = current.as_ref().map_or(0, |i| i.web_port);
     let web_port = web_port.unwrap_or(previous_web);
     // Reject an unavailable replacement before asking a healthy server to drain.
@@ -177,15 +266,19 @@ pub fn restart(home: &Path, web_port: Option<u16>) -> Result<()> {
         ensure!(port != web_port, "MCP 需要独立的固定端口");
         std::net::TcpListener::bind(("127.0.0.1", web_port)).context("无法监听本机追踪端口")?;
     }
-    if let Some(instance) = current {
-        instance.shutdown(home)?;
-    }
-    launch(home, port, web_port)?;
+    launch(home, port, web_port, current.as_ref())?;
     diagnose(home)
 }
 
 pub(crate) fn ensure_running(home: &Path, requested: Option<u16>, web_port: u16) -> Result<u16> {
     let _lock = start_lock(home)?;
+    // A login service can be initializing independently of the CLI launch lock.
+    for _ in 0..150 {
+        if !locked(home) || home.join("http/port").is_file() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
     if let Some(active) = active_port(home) {
         ensure!(
             requested.is_none_or(|p| p == active),
@@ -201,17 +294,66 @@ pub(crate) fn ensure_running(home: &Path, requested: Option<u16>, web_port: u16)
         }
         return Ok(active);
     }
-    let port = requested.map_or_else(port, Ok)?;
-    launch(home, port, web_port)?;
+    let port = requested
+        .or(manager::configured_port(home)?)
+        .map_or_else(port, Ok)?;
+    launch(home, port, web_port, None)?;
     Ok(port)
 }
 
-fn launch(home: &Path, port: u16, web_port: u16) -> Result<()> {
+fn launch(home: &Path, port: u16, web_port: u16, previous: Option<&Instance>) -> Result<()> {
     ensure!(port > 0 && port != web_port, "MCP 需要独立的固定端口");
+    let job = manager::login_job(home, port)?;
+    ensure!(
+        job.is_some() || !previous.is_some_and(|i| i.owner == Owner::Login),
+        "原登录服务不可用，请先运行 orch doctor"
+    );
+    let mut changes = crate::changes::Changes::default();
+    if job.is_some() && web_port != 0 {
+        let dir = home.join("http");
+        if !dir.exists() {
+            platform::create_private_dir(&dir)?;
+        }
+        ensure!(dir.symlink_metadata()?.is_dir(), "无效的服务目录");
+        let path = dir.join("web-port");
+        let old = crate::changes::read_config(&path)?;
+        changes.config(
+            path,
+            web_port.to_string().into_bytes(),
+            old.map(String::into_bytes),
+        )?;
+    }
+    if let Some(previous) = previous {
+        previous.shutdown(home)?;
+    }
+    if let Some(job) = job {
+        job.start(home)?;
+        for attempt in 0..150 {
+            if let Some(i) = current(home)?
+                && connect(i.mcp_port).is_ok()
+            {
+                ensure!(
+                    i.mcp_port == port && (web_port == 0 || i.web_port == web_port),
+                    "服务端口与请求不符"
+                );
+                changes.commit();
+                return Ok(());
+            }
+            // A scheduler can still mark the old invocation as running just
+            // after its final lock is released. Retry only while still idle.
+            if attempt == 25 && !locked(home) {
+                job.start(home)?;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        bail!("登录服务未就绪，请运行 orch doctor");
+    }
     let mut cmd = Command::new(env::current_exe()?);
     cmd.args(["serve", "--web-port", &web_port.to_string()])
         .env("ORCH_HOME", home)
         .env("ORCH_PORT", port.to_string())
+        .env_remove("ORCH_LOGIN_SERVICE")
+        .env("ORCH_BACKGROUND", "1")
         .env_remove("HC_TERMINAL_ID")
         .env_remove("ORCH_PROJECT_ID")
         .env_remove("ORCH_DB")

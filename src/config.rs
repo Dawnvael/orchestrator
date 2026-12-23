@@ -31,7 +31,7 @@ impl Config {
             return Ok(Self::default());
         }
         ensure!(
-            path.symlink_metadata()?.is_file() && path.canonicalize()? == path,
+            path.symlink_metadata()?.is_file() && crate::platform::real_path(path)?,
             "配置路径含链接 {}",
             path.display()
         );

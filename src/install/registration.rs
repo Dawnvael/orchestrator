@@ -150,13 +150,27 @@ pub fn migrate(name: &str, text: &str, candidates: &[Vec<String>]) -> Result<Opt
         return Ok(None);
     };
     ensure!(installed(name)?, "请先完成 {name} 用户级 MCP 安装");
+    // Old Windows registrations may use a drive path instead of its extended form.
+    // Compare only known path arguments lexically. Keep the original for exact removal.
+    let mut comparable = actual.clone();
+    if let Some(command) = actual["command"].as_str()
+        && platform::same_path(Path::new(command), &env::current_exe()?)
+    {
+        comparable["command"] = json!(env::current_exe()?);
+    }
     let mut matches = false;
     for args in candidates {
+        if let Some(saved) = actual["args"][1].as_str()
+            && args.first().is_some_and(|arg| arg == "--db")
+            && platform::same_path(Path::new(saved), Path::new(&args[1]))
+        {
+            comparable["args"][1] = json!(args[1]);
+        }
         if name == "codex" {
-            matches = serde_json::to_value(host::codex::mcp_entry(args, false)?)? == actual
-                || serde_json::to_value(host::codex::mcp_entry(args, true)?)? == actual;
+            matches = serde_json::to_value(host::codex::mcp_entry(args, false)?)? == comparable
+                || serde_json::to_value(host::codex::mcp_entry(args, true)?)? == comparable;
         } else {
-            matches = json!({"command":env::current_exe()?, "args":args}) == actual;
+            matches = json!({"command":env::current_exe()?, "args":args}) == comparable;
         }
         if matches {
             break;

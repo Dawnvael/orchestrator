@@ -208,17 +208,18 @@ pub trait HostAdapter: Sync {
             return Ok(String::new());
         }
         let host = self.id();
-        Ok(crate::platform::executable(host)?.display().to_string())
+        Ok(
+            crate::platform::external_path(&crate::platform::executable(host)?)
+                .display()
+                .to_string(),
+        )
     }
 }
 
 pub fn probe_command(path: &Path, args: &[&str]) -> Result<String> {
-    use std::{
-        process::{Command, Stdio},
-        time::Duration,
-    };
+    use std::{process::Stdio, time::Duration};
     use wait_timeout::ChildExt;
-    let mut child = Command::new(path)
+    let mut child = crate::platform::host_command(path)?
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

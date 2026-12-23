@@ -10,7 +10,7 @@ mod stdio;
 use crate::{
     control, delivery,
     fault::Fault,
-    pack::service::Index,
+    pack::Index,
     query::View,
     runtime,
     store::Store,
@@ -142,10 +142,13 @@ fn failure(error: anyhow::Error) -> CallToolResult {
             .map_or("OPERATION_FAILED", |e| e.code)
     };
     let recovery = match code {
+        "TARGET_AMBIGUOUS" | "GOAL_NOT_FOUND" => Some("get_tree"),
+        "GOAL_PAUSED" | "GOAL_ENDED" | "CLAIM_STATE_CONFLICT" => Some("get_goal"),
+        "TERMINAL_ACTIVE" | "TERMINAL_CHANGED" => Some("get_runtime"),
         "LAUNCH_PENDING" => Some("recover_launch"),
         "PROJECT_NOT_BOUND" | "PROJECT_MISMATCH" | "TARGET_REQUIRED" => Some("get_session"),
         "PARTICIPATION_REQUIRED" | "PARTICIPATION_STALE" => Some("get_session"),
-        "REVIEW_REQUEST_STALE" | "OPEN_CHILDREN" | "CLAIM_STATE_CONFLICT" => Some("get_goal"),
+        "REVIEW_REQUEST_STALE" | "OPEN_CHILDREN" => Some("get_goal"),
         "RESOURCE_NOT_FOUND" => Some("list_resources"),
         _ => None,
     };
@@ -160,6 +163,6 @@ fn failure(error: anyhow::Error) -> CallToolResult {
 #[tool_handler(
     router = self.routes,
     name = "orch",
-    instructions = "先用 get_session 核对项目、身份和权限，再用 get_context 查询规则。普通交互会话仅按用户明确决定代办用户操作，认领后以 Owner 身份交付。支持 operation_id 的写入应传唯一编号，重试复用同一编号。按需比较角色和工作方法。list_resources 发现候选，inspect_resources 批量比较，read_resource 阅读正文或章节。托管会话可省略自己的 target。用 get_runtime 观察自己和直属下级的运行状态。由负责人推进目标、复查直属交付并向上级送审。"
+    instructions = "先用 get_session 核对项目、身份和权限，再用 get_context 查询规则。接续工作时优先 get_goal，按需 include runtime、history、workspace、resources。多个候选用 get_tree 区分。普通交互会话仅按用户明确决定代办用户操作，认领后以 Owner 身份交付。支持 operation_id 的写入应传唯一编号，重试复用同一编号。按需比较角色和工作方法。list_resources 发现候选，inspect_resources 批量比较，read_resource 阅读正文或章节。托管会话可省略自己的 target。用 get_runtime 观察自己和直属下级的运行状态。由负责人推进目标、复查直属交付并向上级送审。"
 )]
 impl ServerHandler for Server {}

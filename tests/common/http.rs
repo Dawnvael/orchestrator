@@ -154,6 +154,9 @@ fn shared_http_isolates_projects_and_callers() {
                 let id = i % 10 + 1;
                 let goal = service.call(&caller, "get_goal", json!({"project":id,"target":1}));
                 assert_eq!(goal["title"], format!("app{id}"));
+                let link = goal["tracking_url"].as_str().unwrap();
+                assert!(link.ends_with(&format!("/projects/{id}/goals/1")));
+                assert!(!link.contains('?'));
                 let cross = service.rpc(
                     &caller,
                     "tools/call",
@@ -377,4 +380,120 @@ fn concurrent_callers_share_receipts_only_within_one_project() {
             .unwrap(),
         2
     );
+}
+
+#[test]
+fn external_supervisor_retains_control_of_a_running_instance() {
+    let project = Project::new();
+    let install = |args: &[&str]| {
+        let mut cmd = command(&project, 18765);
+        let user = project.path().join("fake user");
+        cmd.env("HOME", &user)
+            .env("USERPROFILE", &user)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .args(args);
+        output(&mut cmd)
+    };
+    install(&[
+        "install",
+        "--host",
+        "codex",
+        "--service",
+        "external",
+        "--without-basic",
+    ]);
+    let service = Service::start(&project);
+    for action in ["stop", "restart"] {
+        failure(
+            command(&project, service.port).args(["serve", action]),
+            "外部服务管理器",
+        );
+    }
+    assert!(service.user().starts_with("Bearer "));
+    install(&["uninstall", "--host", "codex"]);
+    assert!(service.user().starts_with("Bearer "));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn termination_drains_and_removes_published_endpoints() {
+    use wait_timeout::ChildExt;
+    let project = Project::new();
+    let mut service = Service::start(&project);
+    let pid = service.child.id();
+    // SAFETY: this is our still-owned foreground child.
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    assert!(
+        service
+            .child
+            .wait_timeout(Duration::from_secs(8))
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    for name in ["port", "service.json"] {
+        assert!(!project.path().join("library/http").join(name).exists());
+    }
+}
+
+#[test]
+fn login_uses_recorded_library_port_and_search_path() {
+    let p = Project::new();
+    let profile = p.path().join("用户 profile");
+    let home = profile.join(".orchestrator");
+    fs::create_dir_all(&home).unwrap();
+    let bin = profile.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let shim = bin.join(if cfg!(windows) { "codex.cmd" } else { "codex" });
+    fs::write(&shim, "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let port = TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let record = json!({"Login":{"signature":"test","launch":{
+        "exe":env!("CARGO_BIN_EXE_orch"),"port":port,"dirs":[bin],"hc":null
+    }}});
+    fs::write(home.join(".desktop.json"), record.to_string()).unwrap();
+    let mut child = p
+        .orch(&["serve", "--login"])
+        .env("HOME", &profile)
+        .env("USERPROFILE", &profile)
+        .env("ORCH_PORT", "0")
+        .env("PATH", "")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stderr.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let mut service = Service {
+        project: &p,
+        child,
+        port,
+    };
+    assert!(line.contains(&format!(":{port}/mcp")), "{line}");
+    let status = output(p.orch(&["serve", "status"]).env("ORCH_HOME", &home));
+    assert!(
+        status.contains("登录服务") && status.contains("codex"),
+        "{status}"
+    );
+    // This simulated job has no scheduler in the CLI's default profile.
+    failure(
+        p.orch(&["serve", "restart"]).env("ORCH_HOME", &home),
+        "原登录服务不可用",
+    );
+    assert_eq!(
+        output(p.orch(&["serve", "status"]).env("ORCH_HOME", &home)),
+        status
+    );
+    output(p.orch(&["serve", "stop"]).env("ORCH_HOME", &home));
+    assert!(service.child.wait().unwrap().success());
 }

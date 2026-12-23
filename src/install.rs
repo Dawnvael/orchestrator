@@ -1,6 +1,10 @@
 //! User-scoped skills, host guides and MCP registration.
 pub(crate) mod registration;
-use crate::{Command, changes::Changes, host, pack, project};
+use crate::{
+    Command,
+    changes::{Changes, read_config as read},
+    host, pack, project,
+};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use std::{
@@ -30,6 +34,9 @@ pub struct Options {
     /// 只修复系统入口，保留 Pack 现状
     #[arg(long)]
     repair: bool,
+    /// 自动管理用户登录服务，或由外部管理器托管 orch serve
+    #[arg(long, value_enum)]
+    service: Option<crate::service::manager::Mode>,
 }
 
 macro_rules! bundle {
@@ -75,17 +82,6 @@ fn check_directory(path: &Path) -> Result<()> {
         Err(err) => return Err(err.into()),
     }
     Ok(())
-}
-
-fn read(path: &Path) -> Result<Option<String>> {
-    match path.symlink_metadata() {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-        Ok(meta) => {
-            ensure!(meta.is_file(), "需要普通文件 {}", path.display());
-            Ok(Some(fs::read_to_string(path)?))
-        }
-    }
 }
 
 fn guide(old: &str, remove: bool) -> Result<String> {
@@ -214,13 +210,13 @@ impl Plan {
             let old = read(&path)?;
             if let Some(text) = &old {
                 ensure!(
-                    text == body || owned.get(file) == Some(&pack::hash(text)),
+                    text == body || owned.get(file) == Some(&crate::fingerprint(text)),
                     "系统 Skill 存在本地改动 {}",
                     path.display()
                 );
             }
             self.write(&path, old, body)?;
-            hashes.insert(file, pack::hash(body));
+            hashes.insert(file, crate::fingerprint(body));
         }
         self.write(&receipt, previous, &serde_json::to_string(&hashes)?)
     }
@@ -236,7 +232,7 @@ impl Plan {
         let root = home.join("packs/basic");
         check_directory(&home.join("packs"))?;
         check_directory(&root)?;
-        if root.try_exists()? || pack::resolver::user_pack_exists(home, "basic")? {
+        if root.try_exists()? || pack::user_pack_exists(home, "basic")? {
             println!("保留已有 basic");
             ensure!(
                 root.join("pack.toml").is_file() || !root.exists(),
@@ -318,21 +314,61 @@ pub fn run(command: Command) -> Result<()> {
         }
         println!("已检查 {name} 全局入口");
     }
+    let desktop = crate::platform::same_path(&home, &user.join(".orchestrator"));
+    let start_desktop = desktop && matches!(&command,Command::Install(o) if !o.repair);
+    let mode = match &command {
+        Command::Install(options) => options.service,
+        _ => None,
+    };
     if let Command::Install(options) = command
         && !options.repair
     {
         plan.seed(&home, options.without_basic)?;
+    }
+    // The shared service belongs to the installation, not an individual host.
+    let mut keep_service = false;
+    if remove {
+        for host in ["codex", "claude"] {
+            if read(&home.join(format!(".{host}-mcp.json")))?.is_some_and(|v| v != "null") {
+                keep_service = true;
+                break;
+            }
+        }
+    }
+    if !keep_service {
+        match crate::service::manager::configure(&home, mode, remove, preview) {
+            Ok(changed) => plan.pending |= changed,
+            Err(error) if mode.is_none() && !remove && !doctor => {
+                eprintln!("跳过登录服务 · {error:#}");
+            }
+            Err(error) => return Err(error),
+        }
     }
     ensure!(
         !doctor || !plan.pending,
         "全局入口需要更新，执行 orch install --repair"
     );
     plan.changes.commit();
+    if !preview
+        && start_desktop
+        && !crate::service::manager::external(&home)?
+        && let Err(err) = crate::service::track(None, None, 0, false, None)
+    {
+        eprintln!("追踪页面启动失败 · {err}，请运行 orch doctor");
+    }
     Ok(())
 }
 
 fn diagnose() {
     println!("运行平台 {} / {}", env::consts::OS, env::consts::ARCH);
+    println!(
+        "桌面 · {}",
+        if crate::platform::desktop_available() {
+            "可打开浏览器和目录"
+        } else {
+            "使用链接和目录路径"
+        }
+    );
     for name in ["codex", "claude"] {
         match crate::platform::executable(name) {
             Ok(path) => println!("{name} · {}", path.display()),
@@ -351,7 +387,7 @@ fn diagnose() {
     if crate::sandbox::available() {
         println!("目录写保护 · sandbox-exec");
     } else {
-        println!("目录写保护不可用 · 当前平台缺少可用的 sandbox-exec");
+        println!("目录写保护 · 当前环境不支持");
     }
     if let Ok(home) = project::home() {
         let path = home.join("install.lock");

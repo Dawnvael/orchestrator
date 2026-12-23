@@ -1,6 +1,8 @@
 //! One backend per user library. Both listeners share a lifetime, but each
 //! transport owns its credentials, request limits and project selection.
 mod instance;
+pub(crate) mod manager;
+pub(crate) mod navigation;
 
 use crate::{mcp::http, platform, project, track};
 use anyhow::{Context, Result, ensure};
@@ -11,7 +13,7 @@ use axum::{
 };
 use instance::Instance;
 pub(crate) use instance::{active_port, diagnose, ensure_running, port};
-use std::{env, fs, path::Path};
+use std::{env, fs, io::Write, path::Path};
 use tokio::{net::TcpListener, sync::watch};
 
 #[derive(clap::Subcommand)]
@@ -20,7 +22,7 @@ pub enum Action {
     Status,
     /// 等待当前请求结束后停止后端
     Stop,
-    /// 重启后台服务，重新生成追踪地址
+    /// 重启后台服务，更新本机授权链接
     Restart,
 }
 
@@ -55,11 +57,21 @@ pub fn run(action: Option<Action>, web_port: Option<u16>) -> Result<()> {
     }
 }
 
+pub(crate) fn goal_url(scope: &project::Scope, target: crate::work::Id) -> Option<String> {
+    let home = scope.home.as_deref()?;
+    let instance = Instance::read(home, active_port(home)?).ok()?;
+    Some(format!(
+        "http://127.0.0.1:{}/projects/{}/goals/{target}",
+        instance.web_port, scope.id
+    ))
+}
+
 pub fn track(
     db: Option<&Path>,
     project: Option<String>,
     web_port: u16,
     no_open: bool,
+    target: Option<crate::work::Id>,
 ) -> Result<()> {
     require_local_user()?;
     let path = project::database_path(db)?;
@@ -68,12 +80,20 @@ pub fn track(
     let instance = Instance::read(home, port)?;
     let selector = project.or_else(|| env::var("ORCH_PROJECT_ID").ok());
     let mut url = instance.web_url();
-    if let Some(id) = track::initial_project(&path, selector.as_deref())? {
+    let terminal = env::var("HC_TERMINAL_ID").ok();
+    let (project, target) =
+        crate::query::tracking::initial(&path, selector.as_deref(), terminal.as_deref(), target)?;
+    if let Some(id) = project {
         url.push_str(&format!("?project={id}"));
     }
-    println!("{url}");
-    if !no_open && let Err(e) = platform::open(&url) {
-        eprintln!("无法打开浏览器，请手动打开上方地址 · {e}");
+    if let Some(id) = target {
+        url.push_str(&format!("&goal={id}"));
+    }
+    if no_open || !platform::desktop_available() {
+        println!("{url}");
+    } else if let Err(error) = platform::open_url(&url) {
+        eprintln!("无法启动浏览器 · {error}，请打开以下本机链接");
+        println!("{url}");
     }
     Ok(())
 }
@@ -82,7 +102,14 @@ fn serve(home: &Path, web_port: u16) -> Result<()> {
     fs::create_dir_all(home)?;
     let home = home.canonicalize()?;
     let lock = platform::lock_file(home.join("serve.lock"))?;
-    lock.try_lock().context("当前工作库已有 orch serve")?;
+    if let Err(error) = lock.try_lock() {
+        if matches!(error, fs::TryLockError::WouldBlock)
+            && env::var_os("ORCH_LOGIN_SERVICE").is_some()
+        {
+            return Ok(());
+        }
+        return Err(error).context("当前工作库已有 orch serve");
+    }
     let port = port()?;
     let dir = home.join("http");
     if !dir.exists() {
@@ -91,6 +118,19 @@ fn serve(home: &Path, web_port: u16) -> Result<()> {
     ensure!(dir.symlink_metadata()?.is_dir(), "无效的服务目录");
     Instance::clear(&home)?;
     let token = http::secret(&home)?;
+    let browser = dir.join("browser");
+    if !browser.try_exists()? {
+        platform::create_private_file(&browser)?.write_all(random()?.as_bytes())?;
+    }
+    ensure!(
+        browser.symlink_metadata()?.is_file(),
+        "无效的浏览器凭据文件"
+    );
+    let session = fs::read_to_string(browser)?;
+    ensure!(
+        session.len() == 32 && session.bytes().all(|b| b.is_ascii_hexdigit()),
+        "浏览器凭据无效"
+    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -99,22 +139,61 @@ fn serve(home: &Path, web_port: u16) -> Result<()> {
         let mcp = TcpListener::bind(("127.0.0.1", port))
             .await
             .context("无法监听本机 MCP 端口")?;
-        let web = TcpListener::bind(("127.0.0.1", web_port))
-            .await
-            .context("无法监听本机追踪端口")?;
+        let saved_port = home.join("http/web-port");
+        let preferred = if web_port != 0 {
+            web_port
+        } else {
+            fs::read_to_string(&saved_port)
+                .ok()
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(if port == 18765 { 18766 } else { 0 })
+        };
+        let web = match TcpListener::bind(("127.0.0.1", preferred)).await {
+            Err(e) if web_port == 0 && e.kind() == std::io::ErrorKind::AddrInUse => {
+                TcpListener::bind(("127.0.0.1", 0)).await?
+            }
+            result => result.context("无法监听本机追踪端口")?,
+        };
         project::open_http(&home, None, None)?;
         let instance = Instance::new(port, web.local_addr()?.port())?;
         let web_app = track::router(
             home.join("orchestrator.sqlite3"),
             web.local_addr()?,
             &instance.web_key,
+            &session,
         );
         let (shutdown, mut mcp_stop) = watch::channel(());
+        let signal = shutdown.clone();
+        #[cfg(unix)]
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::spawn(async move {
+            #[cfg(unix)]
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = tokio::signal::ctrl_c() => {},
+            }
+            #[cfg(windows)]
+            if tokio::signal::ctrl_c().await.is_err() {
+                return;
+            }
+            signal.send_replace(());
+        });
         let mut web_stop = mcp_stop.clone();
         let mcp_app = http::router(home.clone(), token).route(
             "/_orch/stop",
             stop_route(instance.stop_key.clone(), shutdown),
         );
+        if preferred != instance.web_port || web_port != 0 {
+            if saved_port.try_exists()? {
+                fs::remove_file(&saved_port)?;
+            }
+            write!(
+                platform::create_private_file(&saved_port)?,
+                "{}",
+                instance.web_port
+            )?;
+        }
         instance.publish(&home)?;
         eprintln!(
             "Orchestrator · {} · Web 127.0.0.1:{}",
