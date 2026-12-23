@@ -279,6 +279,7 @@ pub fn run(command: Command) -> Result<()> {
     };
     if doctor {
         diagnose();
+        crate::service::diagnose(&project::home()?)?;
     }
     let preview = doctor || matches!(&command, Command::Install(o) if o.dry_run);
     let mut hosts: BTreeSet<_> = options.host.iter().map(String::as_str).collect();

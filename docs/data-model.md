@@ -12,17 +12,18 @@
 | --- | --- | --- |
 | 项目 | `projects(id, name, root, imported_from, created_at)` | 规范化根路径唯一，项目可重名。编号 0 专供用户资源作用域 |
 | 工作事实 | `scoped_events`、`scoped_goal_view_v1` | 事件按项目递增，目标状态由事件重放。跨项目定位目标至少要带项目编号和目标编号 |
+| 写入回执 | `operation_receipts(project_id, caller, operation_id, request_hash, result)` | 版本 3 新增。调用者按有效身份和托管 Ticket 计算指纹。请求指纹和结果随业务写入一起提交，重启后复用。当前回执长期保留 |
 | 消息与运行 | `scoped_deliveries`、`scoped_launches`、`scoped_run_terminals`、`scoped_herdr_space`、`scoped_herdr_tabs` | 按项目保留投递、启动预留和终端关联。消息送达与目标验收分别记录 |
 | 方法与规则 | `scoped_packs`、`scoped_project_rules`、`scoped_project_hosts`、`scoped_managed_skills` | 登记目录保存路径和指纹，自动发现的包可直接来自文件系统。角色和方法选用原文进入事件，CLI 启用的规则保存在项目快照中 |
 | 参与与运行目录 | `scoped_workspaces`、`scoped_workspace_runs`、`scoped_external_workspaces` | 同一次参与可多次启动。清单、配置和运行记录在库中，运行文件和 scratch 位于项目内，外部绑定只记录位置 |
 
 用户级 MCP 可先在用户目录作用域读取资源，登记项目后切换到固定项目连接。存储层创建带固定编号的临时视图和写入触发器。业务模块经视图读写项目内的目标与事件。跨项目总览逐个读取项目，资源解析器另读用户登记。项目隔离由应用提供，同一用户直接访问 SQLite 文件时可查看全部数据。
 
-[单项目库导入](../README.md#旧项目迁移)在事务中登记项目、复制旧表的兼容字段、核对项目根目录并重建目标投影。宿主配置与受管理链接更新失败时尝试恢复原现场。历史事件可缺少新增的来源字段，读取旧快照以原始内容为准。恢复完整环境还需要对应的 Pack 源目录、配置、工作区文件和项目成果。[多项目验证](../tests/common/projects.rs)
+[单项目库导入](../README.md#旧项目迁移)在事务中登记项目、复制旧表的兼容字段、核对项目根目录并重建目标投影。导入时同步已登记宿主的 Skill 链接。项目 MCP 入口由 `init --migrate-mcp` 根据项目编号或 `imported_from` 单独核对和清理。历史事件可缺少新增的来源字段，读取旧快照以原始内容为准。恢复完整环境还需要对应的 Pack 源目录、配置、工作区文件和项目成果。[多项目验证](../tests/common/projects.rs)
 
 ### 全局安装状态与用户资产
 
-以下相对路径以 `ORCH_HOME` 为根，缺省为 `~/.orchestrator`。安装记录由[全局安装程序](../src/install.rs)维护，项目数据库只记录项目级接入与业务事实。
+以下相对路径以 `ORCH_HOME` 为根，缺省为 `~/.orchestrator`。安装记录由[全局安装程序](../src/install.rs)维护，用户工作库按项目记录宿主接入与业务事实。
 
 | 位置 | 用途与恢复边界 |
 | --- | --- |

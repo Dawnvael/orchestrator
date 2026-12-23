@@ -27,11 +27,14 @@ fn location(name: &str, user: &Path) -> Result<PathBuf> {
 }
 
 fn entry(name: &str) -> Result<Value> {
-    let args = ["mcp".to_owned(), "--interactive".to_owned()];
+    use crate::mcp::http;
+    let port = crate::service::port()?;
+    let url = http::url(port);
+    let helper = http::helper(&crate::project::home()?, port, false)?;
     if name == "codex" {
-        return Ok(serde_json::to_value(host::codex::mcp_entry(&args, false)?)?);
+        return Ok(json!({"url":url,"http_headers_helper":helper}));
     }
-    Ok(json!({"command":env::current_exe()?,"args":args,"type":"stdio"}))
+    Ok(json!({"type":"http","url":url,"headersHelper":helper}))
 }
 
 fn current(name: &str, text: &str) -> Result<Option<Value>> {
@@ -142,17 +145,22 @@ pub fn installed(name: &str) -> Result<bool> {
 
 /// Only remove a generated project entry when its arguments and executable
 /// still point to this exact project and the user-level replacement is ready.
-pub fn migrate(name: &str, text: &str, args: &[String]) -> Result<Option<String>> {
+pub fn migrate(name: &str, text: &str, candidates: &[Vec<String>]) -> Result<Option<String>> {
     let Some(actual) = current(name, text)? else {
         return Ok(None);
     };
     ensure!(installed(name)?, "请先完成 {name} 用户级 MCP 安装");
-    let expected = host::adapter(name)?
-        .merge_config("", args, None)?
-        .context("生成项目配置失败")?;
-    let mut matches = current(name, &expected)? == Some(actual.clone());
-    if name == "codex" {
-        matches |= serde_json::to_value(host::codex::mcp_entry(args, true)?)? == actual;
+    let mut matches = false;
+    for args in candidates {
+        if name == "codex" {
+            matches = serde_json::to_value(host::codex::mcp_entry(args, false)?)? == actual
+                || serde_json::to_value(host::codex::mcp_entry(args, true)?)? == actual;
+        } else {
+            matches = json!({"command":env::current_exe()?, "args":args}) == actual;
+        }
+        if matches {
+            break;
+        }
     }
     ensure!(matches, "已有其他 orch 配置，保留项目入口");
     Ok(Some(update(name, text, Some(&actual), None)?))

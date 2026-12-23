@@ -20,17 +20,8 @@ fn project_hosts_and_pack_lifecycle() {
     let init = ["init", "--host", "codex,claude"];
     project.run(&init);
     project.run(&init);
-    let config = fs::read_to_string(root.join(".codex/config.toml"))
-        .unwrap()
-        .parse::<toml::Table>()
-        .unwrap();
-    assert_eq!(
-        config["mcp_servers"]["orch"]["args"][0].as_str(),
-        Some("--db")
-    );
-    let claude: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join(".mcp.json")).unwrap()).unwrap();
-    assert_eq!(claude["mcpServers"]["orch"]["args"][2], "mcp");
+    assert!(!root.join(".codex/config.toml").exists());
+    assert!(!root.join(".mcp.json").exists());
     project.run(&["--as", "user", "pack", "init", "local"]);
     let source = create_skill(&project, "local", "report");
     project.run(&["pack", "add", "local"]);
@@ -81,7 +72,11 @@ fn init_existing_pack_and_preserve_config() {
     project.run(&["pack", "add", "local"]);
     let config = project.path().join(".mcp.json");
     fs::write(&config, r#"{"mcpServers":{"orch":{"command":"custom"}}}"#).unwrap();
-    project.fails(&["init", "--host", "codex,claude"], "已有其他");
+    project.run(&["init", "--host", "codex,claude"]);
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        r#"{"mcpServers":{"orch":{"command":"custom"}}}"#
+    );
     assert!(!project.path().join(".codex/config.toml").exists());
     fs::write(&config, r#"{"mcpServers":{"other":{"command":"custom"}}}"#).unwrap();
     project.run(&["init", "--host", "claude"]);

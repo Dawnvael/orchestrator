@@ -264,10 +264,10 @@ fn interrupted_session() {
     let start = ["--as", "user", "launch", "1", "console"];
     p.run(&["--as", "user", "launch", "1", "console", "--role", "调查员"]);
     p.until(&["read", "1"], "G1 >");
-    let db = rusqlite::Connection::open(p.path().join("work.sqlite3")).unwrap();
+    let db = rusqlite::Connection::open(p.database()).unwrap();
     let ticket: String = db
         .query_row(
-            "SELECT json_extract(body,'$.terminal.ticket') FROM events WHERE action='claim'",
+            "SELECT json_extract(body,'$.terminal.ticket') FROM scoped_events WHERE action='claim'",
             [],
             |r| r.get(0),
         )

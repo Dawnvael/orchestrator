@@ -3,18 +3,6 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
-pub(super) fn setup(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS project_hosts(
-            host TEXT PRIMARY KEY, root TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS managed_skills(
-            destination TEXT PRIMARY KEY, source TEXT NOT NULL, pack TEXT NOT NULL);
-    ",
-    )?;
-    Ok(())
-}
-
 pub(super) fn fingerprints(catalog: &Catalog) -> Catalog {
     Catalog {
         meta: catalog.meta.clone(),
@@ -42,17 +30,15 @@ impl Installed {
 }
 
 pub(super) fn historical(db: &Connection, pack: &str, revision: &str) -> Result<Catalog> {
-    if crate::store::scope(db)?.home.is_some() || db.table_exists(None, "pack_versions")? {
-        let snapshot: Option<String> = db
-            .query_row(
-                "SELECT snapshot FROM pack_versions WHERE name=? AND revision=?",
-                (pack, revision),
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(snapshot) = snapshot {
-            return Ok(serde_json::from_str(&snapshot)?);
-        }
+    let snapshot: Option<String> = db
+        .query_row(
+            "SELECT snapshot FROM pack_versions WHERE name=? AND revision=?",
+            (pack, revision),
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(snapshot) = snapshot {
+        return Ok(serde_json::from_str(&snapshot)?);
     }
     let installed = super::installed(db, pack)?;
     if !installed.catalog.indexed && installed.revision == revision {

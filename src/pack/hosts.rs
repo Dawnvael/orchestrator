@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Transaction};
 use std::{
     collections::BTreeMap,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -116,53 +116,8 @@ impl Changes {
     }
 }
 
-pub(super) fn sync(tx: Transaction<'_>) -> Result<()> {
+pub(crate) fn sync(tx: Transaction<'_>) -> Result<()> {
     let mut changes = Changes::default();
-    changes.apply(&tx)?;
-    tx.commit()?;
-    changes.commit();
-    Ok(())
-}
-
-fn configure(
-    changes: &mut Changes,
-    host: &str,
-    root: &Path,
-    args: &[String],
-    previous: Option<&[String]>,
-) -> Result<()> {
-    let adapter = crate::host::adapter(host)?;
-    let config = adapter.config_path().context("宿主不支持项目初始化")?;
-    if let Some((dir, _)) = config.split_once('/') {
-        directory(root, dir)?;
-    }
-    let path = root.join(config);
-    let old = match path.symlink_metadata() {
-        Ok(meta) => {
-            ensure!(meta.is_file(), "配置必须是普通文件 {}", path.display());
-            Some(fs::read(&path)?)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let original = std::str::from_utf8(old.as_deref().unwrap_or_default())?;
-    let Some(text) = adapter.merge_config(original, args, previous)? else {
-        return Ok(());
-    };
-    changes.config(path, text.into_bytes(), old)
-}
-
-/// Keep host files and the project registry in sync if import fails partway.
-pub fn migrate(tx: Transaction<'_>, root: &Path, legacy: &Path) -> Result<()> {
-    let mut changes = Changes::default();
-    let mut previous = crate::project::Scope::default().args(legacy)?;
-    previous.push("mcp".into());
-    let mut args =
-        crate::store::scope(&tx)?.args(Path::new(tx.path().context("缺少用户工作库")?))?;
-    args.push("mcp".into());
-    for (host, _) in registered(&tx)? {
-        configure(&mut changes, &host, root, &args, Some(&previous))?;
-    }
     changes.apply(&tx)?;
     tx.commit()?;
     changes.commit();
@@ -177,29 +132,32 @@ pub fn init(db: &mut Connection, hosts: &[String], migrate: bool) -> Result<()> 
         );
     }
     let scope = crate::store::scope(db)?;
-    let root = scope
-        .root
-        .clone()
-        .unwrap_or(env::current_dir()?.canonicalize()?);
-    let path = PathBuf::from(db.path().context("需要文件工作库")?).canonicalize()?;
-    let mut args = scope.args(&path)?;
-    args.push("mcp".into());
+    let root = scope.root.as_deref().context("缺少项目目录")?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut changes = Changes::default();
     ensure!(
-        registered(&tx)?.iter().all(|(_, saved)| *saved == root),
+        registered(&tx)?.iter().all(|(_, saved)| saved == root),
         "此工作库已经关联其他项目"
     );
-    crate::store::verify_project_root(&tx, &root)?;
-    ensure!(
-        !migrate || scope.home.is_some(),
-        "独立工作库需要项目 MCP 入口"
-    );
-    ensure!(!migrate || !hosts.is_empty(), "迁移需要 --host 指定宿主");
+    crate::store::verify_project_root(&tx, root)?;
+    let mut candidates = Vec::new();
+    if migrate {
+        ensure!(!hosts.is_empty(), "迁移需要 --host 指定宿主");
+        let path = Path::new(tx.path().context("缺少用户工作库")?).canonicalize()?;
+        let mut args = scope.args(&path)?;
+        args.push("mcp".into());
+        candidates.push(args);
+        let imported: Option<String> = tx.query_row(
+            "SELECT imported_from FROM projects WHERE id=?",
+            [scope.id],
+            |r| r.get(0),
+        )?;
+        if let Some(legacy) = imported {
+            candidates.push(vec!["--db".into(), legacy, "mcp".into()]);
+        }
+    }
     for host in hosts {
-        if scope.home.is_none() {
-            configure(&mut changes, host, &root, &args, None)?;
-        } else if migrate {
+        if migrate {
             let config = crate::host::adapter(host)?
                 .config_path()
                 .context("未知宿主")?;
@@ -211,7 +169,7 @@ pub fn init(db: &mut Connection, hosts: &[String], migrate: bool) -> Result<()> 
                 );
                 let original = fs::read_to_string(&path)?;
                 if let Some(updated) =
-                    crate::install::registration::migrate(host, &original, &args)?
+                    crate::install::registration::migrate(host, &original, &candidates)?
                 {
                     changes.config(path, updated.into_bytes(), Some(original.into_bytes()))?;
                 }
@@ -221,7 +179,7 @@ pub fn init(db: &mut Connection, hosts: &[String], migrate: bool) -> Result<()> 
             "INSERT OR IGNORE INTO project_hosts VALUES(?,?)",
             (host, root.to_str()),
         )?;
-        skills(&root, host)?;
+        skills(root, host)?;
     }
     changes.apply(&tx)?;
     tx.commit()?;

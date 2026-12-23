@@ -81,7 +81,7 @@ pub fn manage(store: &mut Store, actor: Option<&Actor>, action: Action) -> Resul
                 "工作区路径已变化"
             );
             if matches!(action, Action::Open { .. }) {
-                crate::platform::open_directory(&path)?;
+                crate::platform::open(&path)?;
             } else {
                 println!("{}", path.display());
             }

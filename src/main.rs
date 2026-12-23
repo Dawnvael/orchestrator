@@ -10,6 +10,7 @@ mod install;
 mod lint;
 mod live;
 use live::tree;
+mod fault;
 mod mcp;
 mod pack;
 mod platform;
@@ -18,7 +19,9 @@ mod query;
 mod rules_cli;
 mod runtime;
 mod sandbox;
+mod service;
 mod store;
+mod track;
 mod work;
 mod workflow;
 mod workspace;
@@ -41,7 +44,7 @@ use work::*;
     about = "Orchestrator · 单机多 Agent 工作驱动，目标和事件使用纯数字编号"
 )]
 struct Cli {
-    /// 显式工作库，兼容独立单项目库
+    /// 校验当前用户工作库路径，切换用户目录请使用 ORCH_HOME
     #[arg(long)]
     db: Option<PathBuf>,
     /// 选择登记的项目编号、名称或根目录
@@ -72,6 +75,18 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// 打开本机只读追踪界面，按需启动用户级后端
+    Track {
+        /// 选择登记的项目编号、名称或根目录
+        #[arg(long)]
+        project: Option<String>,
+        /// 首次启动时指定 Web 端口，默认由系统分配
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// 仅打印访问地址
+        #[arg(long)]
+        no_open: bool,
+    },
     /// 查看内置宿主、可执行程序和支持的能力
     Host {
         #[command(subcommand)]
@@ -89,6 +104,24 @@ enum Command {
         /// 已完成用户级安装时，移除本项目匹配的旧版 MCP 入口
         #[arg(long)]
         migrate_mcp: bool,
+    },
+    /// 前台运行用户级 MCP 和 Web 服务，或管理已有实例
+    Serve {
+        /// 前台启动或重启时指定 Web 端口
+        #[arg(long, global = true)]
+        web_port: Option<u16>,
+        #[command(subcommand)]
+        action: Option<service::Action>,
+    },
+    /// 宿主调用的 HTTP 请求头助手
+    #[command(hide = true)]
+    Headers {
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        managed: bool,
     },
     /// 通过标准输入输出提供 MCP 工作和资源接口
     Mcp {
@@ -479,6 +512,16 @@ fn mutate(store: &mut Store, actor: &Actor, cmd: Command) -> Result<()> {
         } => (target, Fact::Reject { request, reason }),
         _ => bail!("无效工作操作"),
     };
+    if matches!(fact, Fact::New { .. }) {
+        let result =
+            workflow::create_goal(store, actor, Some(&env::current_dir()?), fact, None, None)?;
+        let receipt = result.receipt;
+        println!(
+            "G{} · #{} · {}",
+            receipt.target, receipt.event, receipt.action
+        );
+        return Ok(());
+    }
     let participates = fact.participates();
     let Receipt {
         target,
@@ -554,7 +597,7 @@ fn console(store: &mut Store, id: Id, actor: Actor) -> Result<()> {
 }
 
 fn demo() -> Result<()> {
-    let mut store = Store::open(std::path::Path::new(":memory:"))?;
+    let mut store = Store::in_memory()?;
     for line in [
         "user new A 支持增量同步 增删改均可同步",
         "A claim 1 终端A",
@@ -592,6 +635,37 @@ fn main() -> Result<()> {
 
 fn run_cli() -> Result<()> {
     let cli = Cli::parse();
+    if let Command::Headers {
+        home,
+        port,
+        managed,
+    } = cli.command
+    {
+        return mcp::http::headers(home, port, managed);
+    }
+    if let Command::Track {
+        project,
+        port,
+        no_open,
+    } = cli.command
+    {
+        ensure!(
+            cli.actor.as_deref().is_none_or(|a| a == "user"),
+            "追踪界面需要用户身份"
+        );
+        ensure!(
+            cli.project.is_none() || project.is_none(),
+            "请只指定一次 --project"
+        );
+        return service::track(cli.db.as_deref(), cli.project.or(project), port, no_open);
+    }
+    if let Command::Serve { action, web_port } = cli.command {
+        ensure!(
+            cli.project.is_none() && cli.db.is_none() && cli.actor.is_none(),
+            "serve 使用用户工作库"
+        );
+        return service::run(action, web_port);
+    }
     if matches!(cli.command, Command::Demo) {
         return demo();
     }
@@ -771,7 +845,7 @@ fn run_cli() -> Result<()> {
             Ok(())
         }
         Command::Notify { target } => {
-            delivery::notify(&mut store, &actor, target)?;
+            delivery::notify(&mut store, &actor, target, None)?;
             println!("G{target} 提醒已保存");
             Ok(())
         }

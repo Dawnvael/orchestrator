@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type Id = i64;
 pub type Goals = BTreeMap<Id, Goal>;
 
+#[derive(Serialize, Deserialize)]
 pub struct Receipt {
     pub target: Id,
     pub event: Id,

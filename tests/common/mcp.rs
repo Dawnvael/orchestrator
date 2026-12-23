@@ -256,8 +256,8 @@ fn mcp_launch_and_bound_identity() {
     assert_eq!(child["terminal"], terminal["terminal"]);
     assert!(child["parent"].is_null());
     assert!(child.get("foreground").is_none() && child.get("ticket").is_none());
-    let db = rusqlite::Connection::open(project.path().join("work.sqlite3")).unwrap();
-    let ticket:String=db.query_row("SELECT json_extract(body,'$.terminal.ticket') FROM events WHERE target=2 AND action='claim'",[],|row|row.get(0)).unwrap();
+    let db = rusqlite::Connection::open(project.database()).unwrap();
+    let ticket:String=db.query_row("SELECT json_extract(body,'$.terminal.ticket') FROM scoped_events WHERE target=2 AND action='claim'",[],|row|row.get(0)).unwrap();
     let mut command = project.orch(&["mcp", "--interactive"]);
     command
         .env("ORCH_TICKET", ticket)
@@ -344,9 +344,9 @@ fn multiple_methods_replay_and_visibility() {
     );
     a.call("stop_playbook", second.clone());
     a.denied("stop_playbook", second);
-    rusqlite::Connection::open(p.path().join("work.sqlite3"))
+    rusqlite::Connection::open(p.database())
         .unwrap()
-        .execute("DELETE FROM goal_view_v1", [])
+        .execute("DELETE FROM scoped_goal_view_v1", [])
         .unwrap();
     let snapshots = a.call("get_goal_resources", json!({"target":1}));
     assert_eq!(snapshots["playbook"]["content"], "one");
@@ -387,9 +387,9 @@ fn partial_projection_and_repeated_selection_preserve_current_versions() {
         p.run(&["--as", "A", "use", "1", name, "practice"]);
     }
     p.run(&["--as", "user", "new", "B", "second", "proof"]);
-    rusqlite::Connection::open(p.path().join("work.sqlite3"))
+    rusqlite::Connection::open(p.database())
         .unwrap()
-        .execute("DELETE FROM goal_view_v1 WHERE target=1", [])
+        .execute("DELETE FROM scoped_goal_view_v1 WHERE target=1", [])
         .unwrap();
     let mut a = Client::connect(&p, "A");
     let current = a.call("get_goal_resources", json!({"target":1}));
@@ -462,9 +462,9 @@ exec /bin/cat",
 fn bad_rpc_id_discards_the_proxy_and_the_next_calls_share_one() {
     let p = Project::new();
     p.run(&["--as", "user", "new", "A", "root", "proof"]);
-    let db = rusqlite::Connection::open(p.path().join("work.sqlite3")).unwrap();
+    let db = rusqlite::Connection::open(p.database()).unwrap();
     db.execute(
-        "UPDATE goal_view_v1 SET state=json_set(state,'$.binding',json(?)) WHERE target=1",
+        "UPDATE scoped_goal_view_v1 SET state=json_set(state,'$.binding',json(?)) WHERE target=1",
         [json!({"core":"mock","address":"t1","created_ms":42,"host":"existing"}).to_string()],
     )
     .unwrap();
@@ -500,5 +500,67 @@ done
             .lines()
             .count(),
         2
+    );
+}
+
+#[test]
+fn participant_reads_are_scoped_and_user_queries_are_explicit() {
+    let p = Project::new();
+    let mut interactive = Client::start(p.orch(&["mcp", "--interactive"]));
+    interactive.call(
+        "start_goal",
+        json!({"goal":{"owner":"A","title":"root","check":"ok"},"session":"main"}),
+    );
+    interactive.call(
+        "delegate",
+        json!({"owner":"B","title":"child","check":"ok","why":"test"}),
+    );
+    let mut worker = Client::connect(&p, "B");
+    worker.call("claim_goal", json!({"target":2,"session":"manual"}));
+    worker.call(
+        "update_plan",
+        json!({"target":2,"text":"private","operation_id":"plan"}),
+    );
+    worker.denied("get_goal", json!({"target":1,"as_user":true}));
+    let mut fixed = Client::connect(&p, "A");
+    let summary = interactive.call("get_goal", json!({"target":2}));
+    assert_eq!(summary, fixed.call("get_goal", json!({"target":2})));
+    assert_eq!(summary["plan"], "");
+    interactive.denied("get_history", json!({"target":2}));
+    assert_eq!(
+        interactive.call("get_goal", json!({"target":2,"as_user":true}))["plan"],
+        "private"
+    );
+    let first = interactive.call("get_history", json!({"target":2,"as_user":true,"limit":2}));
+    let rest = interactive.call(
+        "get_history",
+        json!({"target":2,"as_user":true,"after":first["next_after"],"limit":2}),
+    );
+    assert_eq!(first["history"].as_array().unwrap().len(), 2);
+    assert_eq!(rest["history"].as_array().unwrap().len(), 1);
+    assert!(rest["next_after"].is_null());
+    assert_eq!(interactive.call("get_session", json!({}))["read_as"], "A");
+}
+
+#[test]
+fn upgrade_v2_retains_events_and_accepts_repeatable_writes() {
+    let p = Project::new();
+    p.run(&["--as", "user", "new", "A", "old", "proof"]);
+    let db = rusqlite::Connection::open(p.database()).unwrap();
+    db.execute_batch("DROP TABLE operation_receipts; PRAGMA user_version=2;")
+        .unwrap();
+    let mut client = Client::connect(&p, "user");
+    for _ in 0..2 {
+        let result = client.call(
+            "create_goal",
+            json!({"owner":"B","title":"second","check":"proof","operation_id":"create"}),
+        );
+        assert_eq!(result["target"], 2);
+    }
+    assert_eq!(client.call("get_goal", json!({"target":1}))["title"], "old");
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        3
     );
 }

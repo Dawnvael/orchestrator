@@ -16,6 +16,17 @@ pub fn send(
     to: &str,
     text: &str,
 ) -> Result<Id> {
+    send_once(store, actor, from, to, text, None)
+}
+
+pub fn send_once(
+    store: &mut Store,
+    actor: &Actor,
+    from: Option<Id>,
+    to: &str,
+    text: &str,
+    operation_id: Option<&str>,
+) -> Result<Id> {
     ensure!(!text.trim().is_empty(), "内容不能为空");
     ensure!(
         !text.chars().any(|ch| ch.is_control() && ch != '\n'),
@@ -26,38 +37,46 @@ pub fn send(
         _ => Some(to.parse::<Id>().context("请指定 parent 或直属子目标编号")?),
     };
     let target = store.write(|db, goals| {
-        let mut sources = goals.iter().filter(|(id, source)| {
-            source.running_allowed()
-                && source.session.is_some()
-                && from.is_none_or(|chosen| chosen == **id)
-                && actor.authorize(&source.owner, Some(source)).is_ok()
-                && match child {
-                    Some(dest) => goals.get(&dest).is_some_and(|goal| goal.parent == **id),
-                    None => source.parent != 0,
-                }
-        });
-        let (&id, source) = sources
-            .next()
-            .context("仅可从已认领目标联系直属上级或下级")?;
-        ensure!(sources.next().is_none(), "请用 --from 指定来源目标编号");
-        let target = child.unwrap_or(source.parent);
-        let recipient = goal(goals, target)?;
-        recipient.ensure_open()?;
-        let message = format!("[G{id} · {} → G{target}] {text}", source.owner);
-        crate::store::enqueue(db, target, Some(&message), None)?;
-        Ok(target)
+        crate::store::once(db, actor, operation_id, &("send", from, to, text), || {
+            let mut sources = goals.iter().filter(|(id, source)| {
+                source.running_allowed()
+                    && source.session.is_some()
+                    && from.is_none_or(|chosen| chosen == **id)
+                    && actor.authorize(&source.owner, Some(source)).is_ok()
+                    && match child {
+                        Some(dest) => goals.get(&dest).is_some_and(|goal| goal.parent == **id),
+                        None => source.parent != 0,
+                    }
+            });
+            let (&id, source) = sources
+                .next()
+                .context("仅可从已认领目标联系直属上级或下级")?;
+            ensure!(sources.next().is_none(), "请用 --from 指定来源目标编号");
+            let target = child.unwrap_or(source.parent);
+            let recipient = goal(goals, target)?;
+            recipient.ensure_open()?;
+            let message = format!("[G{id} · {} → G{target}] {text}", source.owner);
+            crate::store::enqueue(db, target, Some(&message), None)?;
+            Ok(target)
+        })
     })?;
     kick(store, target);
     Ok(target)
 }
 
-pub fn notify(store: &mut Store, actor: &Actor, target: Id) -> Result<()> {
+pub fn notify(
+    store: &mut Store,
+    actor: &Actor,
+    target: Id,
+    operation_id: Option<&str>,
+) -> Result<()> {
     store.write(|db, goals| {
-        let recipient = goal(goals, target)?;
-        actor.manage(goals, recipient)?;
-        recipient.ensure_open()?;
-        crate::store::enqueue(db, target, None, None)?;
-        Ok(())
+        crate::store::once(db, actor, operation_id, &("notify", target), || {
+            let recipient = goal(goals, target)?;
+            actor.manage(goals, recipient)?;
+            recipient.ensure_open()?;
+            crate::store::enqueue(db, target, None, None)
+        })
     })?;
     kick(store, target);
     Ok(())

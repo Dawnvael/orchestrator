@@ -59,59 +59,24 @@ impl HostAdapter for Codex {
         }
     }
 
-    fn merge_config(
-        &self,
-        original: &str,
-        args: &[String],
-        previous: Option<&[String]>,
-    ) -> Result<Option<String>> {
-        let config = original.parse::<toml::Table>()?;
-        let entry = mcp_entry(args, false)?;
-        if let Some(current) = config
-            .get("mcp_servers")
-            .and_then(|servers| servers.get("orch"))
-        {
-            if current.as_table() == Some(&entry) {
-                return Ok(None);
-            }
-            let old = previous.unwrap_or(args);
-            let render = |legacy| -> Result<String> {
-                Ok(format!(
-                    "\n[mcp_servers.orch]\n{}",
-                    toml::to_string(&mcp_entry(old, legacy)?)?
-                ))
-            };
-            let mut block = render(false)?;
-            if !original.contains(&block) {
-                // Earlier installations predate the explicit hc executable override.
-                block = render(true)?;
-            }
-            ensure!(original.contains(&block), "已有其他 orch 配置");
-            let updated = original.replacen(
-                &block,
-                &format!("\n[mcp_servers.orch]\n{}", toml::to_string(&entry)?),
-                1,
-            );
-            ensure!(
-                updated.parse::<toml::Table>()?["mcp_servers"]["orch"].as_table() == Some(&entry),
-                "配置迁移失败"
-            );
-            return Ok(Some(updated));
-        }
-        let text = format!(
-            "{original}\n[mcp_servers.orch]\n{}",
-            toml::to_string(&entry)?
-        );
-        text.parse::<toml::Table>()?;
-        Ok(Some(text))
-    }
-
     fn prepare(&self, spec: &AgentSpec, layout: &Layout) -> Result<LaunchPlan> {
         let mut plan = LaunchPlan::new(spec, layout);
         let mut mcp_args = spec.db_args.clone();
         mcp_args.extend(["mcp".into(), "--managed".into()]);
         // Pin managed credentials even in project mode with a user-level MCP server.
-        let entry = mcp_entry(&mcp_args, false)?;
+        let entry = if let Some(port) = spec.http_port {
+            use crate::mcp::http;
+            let mut entry = toml::Table::new();
+            entry.insert("url".into(), http::url(port).into());
+            entry.insert("bearer_token_env_var".into(), "ORCH_MCP_TOKEN".into());
+            entry.insert(
+                "http_headers_helper".into(),
+                http::helper(&crate::project::home()?, port, true)?.into(),
+            );
+            entry
+        } else {
+            mcp_entry(&mcp_args, false)?
+        };
         for (key, value) in &entry {
             plan.args
                 .extend(["-c".into(), format!("mcp_servers.orch.{key}={value}")]);
@@ -139,10 +104,10 @@ impl HostAdapter for Codex {
         if let Some(access) = &spec.profile.access {
             plan.args.extend(["--sandbox".into(), access.clone()]);
         }
+        let mut servers = toml::Table::new();
+        servers.insert("orch".into(), entry.into());
+        config.insert("mcp_servers".into(), servers.into());
         let text = toml::to_string(&config)?;
-        let text = self
-            .merge_config(&text, &mcp_args, None)?
-            .context("生成 Codex 配置失败")?;
         plan.files.insert(".codex/config.toml".into(), text);
         plan.add_skills(".agents", spec);
         if spec.profile.mode == Mode::Workspace {
@@ -162,22 +127,4 @@ impl HostAdapter for Codex {
         }
         Ok(plan)
     }
-}
-
-#[test]
-fn migrate_generated_hc_environment_only() -> Result<()> {
-    let args = vec!["mcp".to_owned()];
-    let old = format!(
-        "# user\n\n[mcp_servers.orch]\n{}",
-        toml::to_string(&mcp_entry(&args, true)?)?
-    );
-    let updated = Codex.merge_config(&old, &args, None)?.unwrap();
-    assert!(updated.starts_with("# user") && updated.contains("ORCH_HC"));
-    assert!(Codex.merge_config(&updated, &args, None)?.is_none());
-    assert!(
-        Codex
-            .merge_config(&old.replace("HC_SOCKET", "CUSTOM"), &args, None)
-            .is_err()
-    );
-    Ok(())
 }

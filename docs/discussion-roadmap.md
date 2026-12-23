@@ -108,8 +108,8 @@
 
 ## D08 技术架构与首版范围
 
-- [x] **D08.1** 单个 Rust 程序提供 CLI、stdio MCP 和按需启动的 worker。每个连接固定项目，子进程显式携带工作库和项目编号，托管会话核验启动凭据。见[驱动边界](../README.md#驱动边界)。
-- [x] **D08.4** 用户 SQLite、多项目、项目独立 Workspace 已落地。旧单项目库可导入，显式独立库模式保留。见[迁移说明](../README.md#旧项目迁移)和[验证](../tests/common/projects.rs)。
+- [x] **D08.1** 单个 Rust 程序提供 CLI、共享 HTTP MCP、兼容 stdio MCP 和按需启动的 worker。每个交互身份固定项目，子进程显式携带工作库和项目编号，托管会话核验启动凭据。见[驱动边界](../README.md#驱动边界)。
+- [x] **D08.4** 用户 SQLite、多项目、项目独立 Workspace 已落地。旧单项目库仅用于导入，旧项目 MCP 入口可单独迁移。见[迁移说明](../README.md#旧项目迁移)和[验证](../tests/common/projects.rs)。
 - [ ] **D08.2** 对照[恢复检验](data-model.md#恢复检验)确定 SQLite 事务、关系、索引和重建方式。[并发认领、重复送审及验收](../tests/common/reliability.rs)、[旧请求迟到与投影恢复](../tests/common/mcp.rs)已有回归测试。已覆盖旧单项目库迁移，仍需验证完整备份恢复和外部原件缺失的处理。
 - [ ] **D08.3** 对照[实现与验证依据](design-notes.md#实现与验证依据)验证真实协作。选择 Orchestrator 自身的一项开发任务试用，列出成功交付、失败恢复、用户验收所需的最少能力和证据。
 

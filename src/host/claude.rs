@@ -20,42 +20,6 @@ impl HostAdapter for Claude {
         }
     }
 
-    fn merge_config(
-        &self,
-        original: &str,
-        args: &[String],
-        previous: Option<&[String]>,
-    ) -> Result<Option<String>> {
-        let mut config = if original.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(original)?
-        };
-        let servers = config
-            .as_object_mut()
-            .context("MCP 配置必须是对象")?
-            .entry("mcpServers")
-            .or_insert(json!({}))
-            .as_object_mut()
-            .context("无效的 mcpServers")?;
-        let entry = json!({"command":env::current_exe()?,"args":args});
-        if let Some(current) = servers.get("orch") {
-            if *current == entry {
-                return Ok(None);
-            }
-            let old = previous.context("已有其他 orch 配置")?;
-            ensure!(
-                *current == json!({"command":env::current_exe()?,"args":old}),
-                "已有其他 orch 配置"
-            );
-        }
-        servers.insert("orch".into(), entry);
-        Ok(Some(format!(
-            "{}\n",
-            serde_json::to_string_pretty(&config)?
-        )))
-    }
-
     fn prepare(&self, spec: &AgentSpec, layout: &Layout) -> Result<LaunchPlan> {
         let mut plan = LaunchPlan::new(spec, layout);
         let mut mcp_args = spec.db_args.clone();
@@ -78,11 +42,17 @@ impl HostAdapter for Claude {
             ".claude/settings.json".into(),
             serde_json::to_string_pretty(&settings)?,
         );
-        plan.files.insert(
-            ".mcp.json".into(),
-            self.merge_config("", &mcp_args, None)?
-                .context("生成 Claude 配置失败")?,
-        );
+        let mcp = if let Some(port) = spec.http_port {
+            json!({"mcpServers":{"orch":{
+                "type":"http","url":crate::mcp::http::url(port),
+                "headers":{"Authorization":"Bearer ${ORCH_MCP_TOKEN}"}
+            }}})
+            .to_string()
+        } else {
+            json!({"mcpServers":{"orch":{"command":env::current_exe()?,"args":mcp_args}}})
+                .to_string()
+        };
+        plan.files.insert(".mcp.json".into(), mcp);
         plan.args.push(format!(
             "--mcp-config={}",
             layout.run.join(".mcp.json").display()

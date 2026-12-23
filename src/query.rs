@@ -21,7 +21,19 @@ pub struct View {
 
 impl View {
     pub fn load(store: &mut Store, actor: Option<&Actor>) -> Result<Self> {
-        let mut goals = store.snapshot()?;
+        Self::visible(store.snapshot()?, actor)
+    }
+
+    pub fn for_target(
+        store: &mut Store,
+        actor: Option<&Actor>,
+        id: Id,
+        children: bool,
+    ) -> Result<Self> {
+        Self::visible(store.neighborhood(id, children)?, actor)
+    }
+
+    fn visible(mut goals: Goals, actor: Option<&Actor>) -> Result<Self> {
         let mut full = BTreeSet::new();
         for (&id, g) in &goals {
             if actor.is_none_or(|a| {
@@ -148,7 +160,10 @@ impl View {
     }
 
     pub fn private(&self, id: Id) -> Result<&Goal> {
-        ensure!(self.full(id), "仅本人或用户可读");
+        ensure!(
+            self.full(id),
+            crate::fault::Fault::new("PERMISSION_DENIED", "仅本人或用户可读")
+        );
         self.get(id)
     }
 }

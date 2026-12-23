@@ -167,15 +167,6 @@ pub fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text))
 }
 
-pub fn setup(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS packs(
-        name TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL,
-        revision TEXT NOT NULL, catalog TEXT NOT NULL)",
-    )?;
-    repository::setup(db)
-}
-
 fn installed(db: &Connection, name: &str) -> Result<Installed> {
     let (path, enabled, revision, body) = db
         .query_row(

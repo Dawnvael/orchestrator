@@ -130,7 +130,7 @@ fn live_nodes_and_validation() {
 fn index_old_database_from_activated_snapshot() {
     let project = Project::new();
     let db = rusqlite::Connection::open(project.path().join("work.sqlite3")).unwrap();
-    db.execute_batch("CREATE TABLE packs(name TEXT PRIMARY KEY, path TEXT, enabled INTEGER, revision TEXT, catalog TEXT)").unwrap();
+    db.execute_batch("CREATE TABLE events(id INTEGER, actor TEXT, action TEXT, target INTEGER, body TEXT); CREATE TABLE packs(name TEXT PRIMARY KEY, path TEXT, enabled INTEGER, revision TEXT, catalog TEXT)").unwrap();
     let catalog = serde_json::json!({"meta":{"name":"legacy","version":"1","schema":1},
         "entries":{"playbook/first":"# Old\n## Step\nSaved body","role/test":"legacy text"}});
     db.execute(
@@ -138,6 +138,8 @@ fn index_old_database_from_activated_snapshot() {
         [catalog.to_string()],
     )
     .unwrap();
+    drop(db);
+    project.run(&["project", "import", "work.sqlite3"]);
     assert!(
         project
             .run(&["playbook", "node", "legacy/first", "Step"])

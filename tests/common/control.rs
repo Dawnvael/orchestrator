@@ -30,9 +30,9 @@ fn pause_sources_survive_replay_and_guard_all_writers() {
     p.fails(&["--as", "B", "resume", "2", "new"], "已暂停");
     p.fails(&["--as", "C", "claim", "3", "new"], "已暂停");
     p.fails(&["--as", "user", "launch", "3", "console"], "已暂停");
-    rusqlite::Connection::open(p.path().join("work.sqlite3"))
+    rusqlite::Connection::open(p.database())
         .unwrap()
-        .execute("DELETE FROM goal_view_v1", [])
+        .execute("DELETE FROM scoped_goal_view_v1", [])
         .unwrap();
     p.run(&["--as", "user", "continue", "1"]);
     p.run(&["--as", "A", "plan", "1", "new"]);

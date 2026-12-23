@@ -13,6 +13,6 @@
 Markdown 可用 YAML 头部的 description 提供摘要。包内相对链接引用同包资源。用户包清单 [pack] 的 default_policies 数组列出本包默认启用的 Policy 短名，用户或项目配置的 [policies].disabled 用 包/名称 排除。项目同名资源覆盖用户版本。
 
 - `manage_pack` 的 init、add 接受绝对 path，enable、disable、remove 接受 name。修改用户层明确传 `user: true`。解除登记后自动发现仍可能生效，需要停用时用 disable。
-- `maintain_playbook` 通过 customize 建立项目覆盖，diff 比较两层，promote 提升至用户层。覆盖用户定义前先核对来源与哈希，将原哈希作为 expected 传入。
+- 用 `diff_playbook` 只读比较两层。`maintain_playbook` 通过 customize 建立项目覆盖，promote 提升至用户层。覆盖用户定义前先核对来源与哈希，将原哈希作为 expected 传入。
 - `validate_pack` 校验包目录；用户层独立校验传 `user: true`。登记包用 `diff_pack` 查看变化，确认后用 `refresh_pack` 刷新。
 - 新增、删除原生 Skill 或修改筛选后，在受影响的已初始化项目调用 `sync_skills`。最后用 `explain_resource` 和 `get_context` 核对实际生效内容。遇到权限错误时报告给用户，禁止通过 CLI 切换身份。

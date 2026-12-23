@@ -1,0 +1,890 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orchestrator · 系统设计图</title>
+<style>
+:root{--ink:#18273f;--muted:#5e6e84;--line:#dce3ed;--blue:#2759df;--bg:#f6f8fc;--mono:"SFMono-Regular",Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:14px/1.65 Inter,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg)}
+button,input,select{font:inherit;color:inherit}
+button,a,select{cursor:pointer;touch-action:manipulation}
+button{background:none;border:0;padding:0;text-align:inherit}
+a{color:var(--blue);text-decoration:none}
+button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #dd9219;outline-offset:3px}
+svg{width:19px;height:19px;flex:none;vertical-align:middle}
+h1,h2,h3,p{margin:0}
+h1{font-size:26px;letter-spacing:-.75px;line-height:1.4}
+h2{font-size:21px;letter-spacing:-.4px;line-height:1.4}
+h3{font-size:14px}
+p{color:var(--muted)}
+code,.mono{font:12px/1.6 var(--mono);overflow-wrap:anywhere}
+header,.brand,nav,nav button,.row,.tool,.source,.heading,.controls,.chip,.mini,.legend,.title,.pager,.action{display:flex;align-items:center}
+header{height:68px;background:white;border-bottom:1px solid var(--line);justify-content:space-between;padding:0 30px;gap:20px}
+.brand{font-size:20px;font-weight:720;letter-spacing:-.65px;gap:10px}
+.brand svg{width:33px;height:33px}
+nav{height:100%;gap:32px}
+nav button{gap:8px;height:100%;font-weight:550;color:var(--muted);position:relative;white-space:nowrap}
+nav button[aria-current],nav button:hover,.source:hover,.action:hover,.mini:hover{color:var(--blue)}
+nav button[aria-current]:after{content:"";height:3px;background:var(--blue);position:absolute;bottom:0;left:0;right:0;border-radius:3px}
+.tool,.chip,.action,.mini{gap:7px;border:1px solid var(--line);border-radius:8px;background:white;font-size:13px;padding:7px 12px;font-weight:550}
+.tool:hover,.chip:hover,.action:hover,.mini:hover,.controls button:hover{background:#f2f6fe}
+.tool svg,nav svg,.action svg,.mini svg{width:17px;height:17px}
+main{height:calc(100dvh - 68px);min-height:672px;display:grid;grid-template-columns:minmax(0,1fr) clamp(338px,26vw,420px)}
+#left,aside{overflow:auto;min-width:0}
+aside{background:white;border-left:1px solid var(--line);padding:27px 26px}
+#left{display:flex;flex-direction:column}
+.heading,.row{justify-content:space-between;gap:14px}
+.heading{margin:27px 32px 14px}
+.heading p{font-size:13px;margin-top:5px}
+.legend{gap:18px;font-size:12px;color:var(--muted)}
+.legend span{display:flex;gap:7px;align-items:center}
+.legend i{width:23px;border-top:2px solid #738baa;position:relative}
+.legend i:after{content:"";border:4px solid transparent;border-left:5px solid #738baa;position:absolute;right:-5px;top:-5px}
+.legend .dash{border-top-style:dashed}
+#left.map{background-color:#f8faff;background-image:radial-gradient(#dce4f1 .9px,transparent .95px);background-size:18px 18px;overflow:hidden}
+.viewport{flex:1;min-height:0;overflow:hidden;position:relative;touch-action:none;cursor:grab}
+.viewport.drag{cursor:grabbing}
+.graph{position:absolute;top:50%;left:50%;width:920px;height:578px;transform-origin:center;user-select:none}
+.zone{position:absolute;inset:124px 10px 149px;border:1.4px dashed #9eb4e6;border-radius:22px;background:rgba(232,239,255,.66)}
+.zone span{position:absolute;left:22px;top:11px;font-size:13px;font-weight:600;color:#516891;display:flex;gap:7px;align-items:center}
+.zone svg{width:16px}
+.links{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.links text{font-size:12px;fill:#5b6f8a}
+.links path.wire{fill:none;stroke:#8094af;stroke-width:1.6;marker-end:url(#tip)}
+.links path.data{stroke-dasharray:5 4}
+.links path.lit{stroke:var(--blue);stroke-width:2.2;marker-end:url(#active)}
+.links text.lit{fill:var(--blue);font-weight:600}
+.violet{--accent:#7850cd;--tint:#f0ebff}
+.blue{--accent:#2759df;--tint:#eaf0ff}
+.teal{--accent:#078579;--tint:#def6f1}
+.orange{--accent:#b46a0a;--tint:#fff2dc}
+.slate{--accent:#445872;--tint:#ebf0f7}
+.node{position:absolute;width:220px;height:78px;background:white;display:flex;align-items:center;gap:13px;padding:0 15px;border-radius:13px;border:1.3px solid #ced8e6;box-shadow:0 3px 5px #1e42720a,0 1px 1px #1e427206;transition:border-color .12s,box-shadow .12s}
+.node:hover,.node[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 0 0 5px var(--tint)}
+.node[aria-pressed=true] .symbol{background:var(--accent);color:white}
+.symbol{background:var(--tint);color:var(--accent);display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:11px}
+.symbol svg{width:24px;height:24px}
+.node strong{display:block;font-size:16px;line-height:1.5;letter-spacing:-.25px}
+.node small{display:block;font-size:12.5px;color:#63738a;margin-top:2px}
+.footer{display:flex;align-items:center;justify-content:space-between;padding:12px 30px 22px;color:var(--muted);font-size:12px}
+.controls{background:white;border:1px solid var(--line);border-radius:9px;padding:3px;box-shadow:0 2px 4px #1d335708}
+.controls button{width:33px;height:31px;display:grid;place-items:center;border-radius:5px}
+.controls svg{width:16px}
+.controls output{width:52px;text-align:center;font-variant-numeric:tabular-nums}
+.controls button:last-child{border-left:1px solid var(--line);border-radius:0;margin-left:3px}
+aside .row:first-child{color:var(--muted);font-size:13px;font-weight:550}
+.title{gap:13px;margin:24px 0 14px}
+.title .symbol{width:48px;height:48px}
+.title small{display:block;color:var(--accent);font-size:12px;margin-bottom:1px}
+aside p{font-size:14px;line-height:1.85}
+aside section{border-top:1px solid var(--line);padding:18px 0 0;margin-top:19px}
+aside section h3{margin-bottom:9px}
+ul{margin:0;padding:0;list-style:none}
+li{padding-left:16px;position:relative;color:#41516a;font-size:13.5px;margin:7px 0;line-height:1.7}
+li:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent,var(--blue));position:absolute;top:9px;left:1px}
+.source{gap:8px;font:12px/1.6 var(--mono);padding:8px 0;color:#355994;width:100%;overflow-wrap:anywhere}
+.source svg{width:16px;height:16px}
+.source svg:last-child{margin-left:auto}
+.source:hover{text-decoration:underline}
+.note{background:#fff8e9;color:#884f08;padding:15px 16px;border:1px solid #f4e2bf;border-radius:12px;display:block;margin-top:20px;width:100%;font-size:13px;line-height:1.75}
+.note .row{margin-bottom:6px;justify-content:flex-start;gap:7px;font-weight:650}
+.note .row svg:last-child{margin-left:auto}
+.note:hover{border-color:#d6a336}
+.actions{display:flex;gap:7px;flex-wrap:wrap}
+.mini{padding:5px 9px;font-size:12px}
+.mini svg{color:var(--accent)}
+.pager{gap:12px}
+.pager button{color:#4b5c77;padding:3px;border:1px solid var(--line);border-radius:6px;display:grid;place-items:center}
+.pager button:hover{color:var(--blue);border-color:var(--blue)}
+.pager button:disabled{opacity:.35;cursor:default}
+.content{padding:10px 32px 38px;max-width:1250px;width:100%;margin:0 auto}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:21px}
+.chip[aria-pressed=true],.primary{background:var(--blue);color:white;border-color:var(--blue)}
+.primary:hover{background:#2049bc;color:white}
+.flow{margin:0;padding:0;display:grid;gap:13px}
+.step{display:flex;align-items:center;gap:16px;position:relative;width:100%;padding:16px 20px;background:white;border:1px solid var(--line);border-radius:12px}
+.step:hover,.line:hover{background:#f1f6ff}
+.step[aria-pressed=true],.line[aria-pressed=true]{border-color:var(--blue);background:#eef4ff}
+.step b,.line b{font-size:15px;display:block}
+.step p,.line p{font-size:13px;margin-top:3px}
+.step>svg,.line>svg{margin-left:auto;color:#70829e}
+.num{border-radius:50%;width:30px;height:30px;background:#eaf0fb;color:#43659e;display:grid;place-items:center;flex:none;font-weight:650}
+.step[aria-pressed=true] .num{background:var(--blue);color:white}
+.step:not(:last-child):after{content:"";height:14px;position:absolute;left:34px;bottom:-15px;border-left:2px solid #c5d3ed}
+.step code{color:#52688a;margin-left:auto;text-align:right;flex-shrink:0}
+.step code+svg{margin-left:0}
+.table{background:white;border:1px solid var(--line);border-radius:13px;overflow:hidden}
+.line{display:flex;width:100%;align-items:center;gap:15px;border:1px solid transparent;border-bottom-color:var(--line);padding:15px 18px}
+.line:last-child:not([aria-pressed=true]){border-bottom-color:transparent}
+.line .symbol{width:36px;height:36px}
+.line .symbol svg{width:20px;height:20px}
+.line code{color:#496387}
+.label{font-size:12px;color:var(--accent);background:var(--tint);padding:3px 8px;border-radius:5px;white-space:nowrap}
+.line .label{margin-left:auto}
+.line .label+svg{margin-left:0}
+aside .action{margin-top:20px}
+aside .group{margin-top:20px}
+aside .group h3{margin-bottom:5px}
+dialog{border:1px solid var(--line);color:var(--ink);padding:0;border-radius:16px;max-width:min(860px,94vw);width:100%;max-height:86dvh;box-shadow:0 20px 100px #17264340}
+dialog::backdrop{background:#13233d66}
+dialog .row{padding:18px 22px;border-bottom:1px solid var(--line);position:sticky;background:white;top:0}
+dialog .content{padding:18px 22px}
+dialog a{font-size:13px}
+dialog h3{overflow-wrap:anywhere}
+pre{font:13px/1.85 var(--mono);overflow:auto;background:#142237;color:#ebf2ff;padding:18px;margin:0;tab-size:4}
+pre span{color:#96adcd;user-select:none}
+input{border:1px solid var(--line);border-radius:8px;padding:8px 10px;width:100%;margin-bottom:12px}
+#results .source{border-bottom:1px solid var(--line);padding:11px 0}
+#results .source strong{font:14px/1.6 sans-serif;color:var(--ink);min-width:130px}
+#results .source:focus-visible{outline-offset:-2px}
+.close{display:grid;place-items:center;padding:6px}
+.mobile,.connections{display:none}
+@media(max-width:1120px){
+header{padding:0 18px}nav{gap:18px}aside{padding:22px 19px}
+.heading{margin:23px 22px 12px}.content{padding:10px 22px 28px}.legend{gap:12px}
+.step code{display:none}.step code+svg{margin-left:auto}
+}
+@media(max-width:960px){
+header{height:auto;flex-wrap:wrap;gap:0;padding:12px 20px 0}
+nav{order:3;justify-content:space-between;width:100%;height:50px}
+main{grid-template-columns:1fr;height:auto;min-height:0}
+aside{border:0;border-top:1px solid var(--line);padding:24px}
+.viewport{height:65vw;flex:auto}
+#left,aside{overflow:visible}
+.footer{padding:12px 22px 20px}
+}
+@media(max-width:660px){
+.connections{display:block}
+header{position:sticky;top:0;z-index:3}
+aside{scroll-margin-top:96px}
+header{padding:10px 14px 0}.brand{font-size:18px}.brand svg{width:29px}
+nav{gap:5px}nav button{font-size:13px}nav svg,.legend,.footer,.viewport,.step>svg,.line .label{display:none}
+.heading{margin:20px 16px 12px}h1{font-size:22px}.heading p{font-size:12px}
+.content{padding:8px 14px 24px}.mobile{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:6px 14px 20px}
+.node{width:100%;position:static;height:auto;min-height:70px;padding:9px 8px;gap:8px;border-radius:10px}
+.node strong{font-size:13px}.node small{font-size:11px}.node .symbol{width:28px;height:30px;border-radius:8px}.node svg{width:18px}
+.step,.line{padding:13px;gap:10px}.step:not(:last-child):after{left:27px}
+.step b,.line b{font-size:14px}.line p,.step p{font-size:12px}
+#results .source{flex-wrap:wrap}#results .source strong{width:80%}
+aside{padding:18px}.title{margin:15px 0}.filters{gap:6px}.chip{font-size:12px;padding:6px 9px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+<div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#2759df"/><g fill="none" stroke="white" stroke-width="2.2"><path d="M11 12v12m3 1 9-5m-9-9 9 5"/><circle cx="11" cy="10" r="3.2"/><circle cx="11" cy="26" r="3.2"/><circle cx="25" cy="18" r="3.2"/></g></svg>Orchestrator</div>
+<nav aria-label="主导航"></nav>
+<button class="tool" id="index">源码索引</button>
+</header>
+<main><div id="left"></div><aside aria-label="详细说明" tabindex="-1"></aside></main>
+<dialog aria-label="源码快照"></dialog>
+<script>
+const paths={
+ map:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+ flow:'M4 7h15l-4-4m4 4-4 4M20 17H5l4 4m-4-4 4-4',
+ db:'M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
+ review:'M12 3 3 7v5q0 6 9 10 9-4 9-10V7z M8 12l3 3 5-6',
+ code:'M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+ chat:'M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM7 9h10M7 13h6',
+ terminal:'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM6 9l3 3-3 3m6 0h5',
+ pack:'M12 2 2.5 7v10l9.5 5 9.5-5V7zM2.5 7 12 12l9.5-5M12 12v10M7 4.7l9.5 5',
+ server:'M4 3h16q1 0 1 1v5q0 1-1 1H4q-1 0-1-1V4q0-1 1-1zM4 14h16q1 0 1 1v5q0 1-1 1H4q-1 0-1-1v-5q0-1 1-1zM7 6.5h.1M7 17.5h.1m5-11h5m-5 11h5',
+ tree:'M9 2h6v5H9zM2 16h6v5H2zM16 16h6v5h-6zM12 7v5M5 16v-4h14v4',
+ layers:'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5',
+ send:'M2 10 22 2l-8 20-3-9z M11 13 22 2',
+ play:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M10 8l6 4-6 4z',
+ folder:'M3 5h6l2 2h9q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V7q0-2 1-2zM2 11h20',
+ robot:'M12 3v4M10 3h4M5 7h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V9q0-2 2-2zM8 12v2m8-2v2M10 17h4M1 12v3m22-3v3',
+ screen:'M4 3h16q2 0 2 2v11q0 1-2 1H4q-2 0-2-1V5q0-2 2-2zM12 17v4m-5 0h10M7 8l3 2-3 2m6 0h4',
+ file:'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h5',
+ bulb:'M9 18h6m-5 4h4M9 15c0-3-4-3-4-7a7 6 0 0 1 14 0c0 4-4 4-4 7',
+ next:'M9 5l7 7-7 7',prev:'M15 5l-7 7 7 7',close:'M5 5l14 14M19 5 5 19',minus:'M5 12h14',plus:'M5 12h14M12 5v14',
+ fit:'M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5',
+ external:'M14 4h6v6M20 4l-9 9M9 5H4v15h15v-5',
+};
+const icon=name=>'<svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[name]+'"/></svg>';
+const $=s=>document.querySelector(s);
+const left=$('#left'), panel=$('aside'), dialog=$('dialog');
+const tabs={map:'架构总览',flow:'执行链路',db:'存储边界',review:'设计审查'};
+const sources={
+ "autoBind": {
+  "file": "src/store.rs",
+  "line": 120,
+  "label": "项目事务",
+  "text": "    pub(crate) fn project_write\u003cT>(\n        &mut self,\n        cwd: Option\u003c&Path>,\n        write: impl FnOnce(&rusqlite::Transaction\u003c'_>) -> Result\u003cT>,\n    ) -> Result\u003cT> {\n        let scope = self.scope()?;\n        let mut fresh = if scope.user() {\n            Some(crate::project::connect(Path::new(self.path()?))?)\n        } else {\n            None\n        };\n        let db = fresh.as_mut().unwrap_or(&mut self.0);\n        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;\n        if scope.user() {\n            let root = cwd.context(\"首次创建目标请指定 cwd 或先 register_project\")?;\n            let (id, root) = crate::project::register_session(&tx, root)?;\n            scoped::bind(&tx, id, scope.home.as_deref(), Some(&root))?;\n        }\n        events::synchronize(&tx)?;\n        let result = write(&tx)?;\n        tx.commit()?;\n        if let Some(db) = fresh {\n            self.0 = db;\n        }\n        Ok(result)\n    }"
+ },
+ "bindingTest": {
+  "file": "tests/common/http.rs",
+  "line": 271,
+  "label": "首次创建与重试验证",
+  "text": "fn first_goal_is_atomic_and_retries_survive_restart() {\n    let p = Project::new();\n    let service = Service::start(&p);\n    let root = p.path().join(\"app\");\n    fs::create_dir(&root).unwrap();\n    let caller = service.user();\n    let start = json!({\"cwd\":root, \"operation_id\":\"start-1\",\n        \"goal\":{\"owner\":\"A\",\"title\":\"fix\",\"check\":\"test\"}, \"session\":\"main\"});\n    let mut bad = start.clone();\n    bad[\"role\"] = \"missing/role\".into();\n    let failure = service.error(&caller, \"start_goal\", bad);\n    assert_eq!(failure[\"code\"], \"RESOURCE_NOT_FOUND\");\n    assert_eq!(failure[\"recovery_tool\"], \"list_resources\");\n    assert_eq!(\n        service.call(&caller, \"list_projects\", json!({}))[\"projects\"],\n        json!([])\n    );\n    assert_eq!(\n        service.call(&caller, \"get_session\", json!({}))[\"project\"][\"registered\"],\n        false\n    );\n    let receipt = service.call(&caller, \"start_goal\", start.clone());\n    assert_eq!(receipt[\"target\"], 1);\n    assert_eq!(receipt, service.call(&caller, \"start_goal\", start.clone()));\n    let mut changed = start.clone();\n    changed[\"goal\"][\"title\"] = \"another\".into();\n    assert_eq!(\n        service.error(&caller, \"start_goal\", changed)[\"code\"],\n        \"OPERATION_CONFLICT\"\n    );\n    let session = service.call(&caller, \"get_session\", json!({}));\n    assert_eq!(session[\"principal\"], \"user\");\n    assert_eq!(session[\"read_as\"], \"A\");\n    assert_eq!(session[\"participation_id\"], receipt[\"claim_event\"]);\n    let delegation =\n        json!({\"operation_id\":\"invite\",\"owner\":\"B\",\"title\":\"check\",\"check\":\"test\",\"why\":\"review\"});\n    let child = service.call(&caller, \"delegate\", delegation.clone());\n    assert_eq!(child[\"target\"], 2);\n    drop(service);\n\n    let service = Service::start(&p);\n    let fresh = service.user();\n    assert_eq!(service.call(&fresh, \"start_goal\", start.clone()), receipt);\n    assert!(service.call(&fresh, \"get_session\", json!({}))[\"actor\"].is_null());\n    let restore = json!({\"project\":1,\"target\":1,\"participation_id\":receipt[\"claim_event\"]});\n    assert_eq!(\n        service.error(\n            &fresh,\n            \"restore_participation\",\n            json!({\"project\":1,\"target\":1,\"participation_id\":99})\n        )[\"code\"],\n        \"PARTICIPATION_STALE\"\n    );\n    assert_eq!(\n        service.call(&fresh, \"restore_participation\", restore)[\"actor\"],\n        \"A\"\n    );\n    assert_eq!(service.call(&fresh, \"delegate\", delegation), child);\n    assert_eq!(service.call(&fresh, \"start_goal\", start), receipt);\n    let message = json!({\"operation_id\":\"msg\", \"to\":\"2\",\"text\":\"ping\"});\n    for _ in 0..2 {\n        service.call(&fresh, \"send_message\", message.clone());"
+ },
+ "install": {
+  "file": "src/install.rs",
+  "label": "安装系统入口",
+  "line": 145,
+  "text": "    fn host(&mut self, name: &str, user: &Path, home: &Path, remove: bool) -> Result\u003c()> {\n        let (dir, guide_name, skills) = match name {\n            \"codex\" => {\n                let dir = env::var_os(\"CODEX_HOME\")\n                    .map(PathBuf::from)\n                    .unwrap_or_else(|| user.join(\".codex\"));\n                if dir.join(\"AGENTS.override.md\").is_file() {\n                    eprintln!(\"注意：AGENTS.override.md 可能遮蔽全局指引\");\n                }\n                (dir, \"AGENTS.md\", user.join(\".agents/skills\"))\n            }\n            \"claude\" => {\n                let dir = env::var_os(\"CLAUDE_CONFIG_DIR\")\n                    .map(PathBuf::from)\n                    .unwrap_or_else(|| user.join(\".claude\"));\n                let skills = dir.join(\"skills\");\n                (dir, \"CLAUDE.md\", skills)\n            }\n            _ => bail!(\"不支持的宿主 {name}\"),\n        };\n        ensure!(dir.is_absolute(), \"宿主配置目录必须是绝对路径\");\n        check_directory(&dir)?;\n        check_directory(skills.parent().context(\"缺少宿主路径\")?)?;\n        check_directory(&skills)?;\n        self.registration(name, user, home, remove)?;\n        let file = dir.join(guide_name);\n        let old = read(&file)?;\n        let updated = guide(old.as_deref().unwrap_or_default(), remove)?;\n        self.write(&file, old, &updated)?;\n        for skill in [\"orchestrator\", \"orchestrator-pack\"] {\n            let link = skills.join(skill);\n            let source = home.join(\"skills\").join(skill);\n            match link.symlink_metadata() {\n                Ok(_) if crate::platform::link_matches(&link, &source) && remove => {\n                    self.changes.unlink(&link, &source)?;\n                    println!(\"解除 {}\", link.display());\n                }\n                Ok(_) if crate::platform::link_matches(&link, &source) => {}\n                Err(e) if e.kind() == ErrorKind::NotFound => {\n                    if !remove {"
+ },
+ "registration": {
+  "file": "src/install/registration.rs",
+  "label": "宿主注册",
+  "line": 29,
+  "text": "fn entry(name: &str) -> Result\u003cValue> {\n    use crate::mcp::http;\n    let port = crate::service::port()?;\n    let url = http::url(port);\n    let helper = http::helper(&crate::project::home()?, port, false)?;\n    if name == \"codex\" {\n        return Ok(json!({\"url\":url,\"http_headers_helper\":helper}));\n    }\n    Ok(json!({\"type\":\"http\",\"url\":url,\"headersHelper\":helper}))\n}"
+ },
+ "create": {
+  "file": "src/mcp/goals.rs",
+  "line": 134,
+  "label": "创建目标入口",
+  "text": "    fn create(\n        &self,\n        args: GoalInput,\n        operation_id: Option\u003cString>,\n        claim: Option\u003c(String, Option\u003cString>)>,\n    ) -> CallToolResult {\n        self.with_store(|store| {\n            let user = self.user()?;\n            if let Some((session, _)) = &claim {\n                ensure!(\n                    self.interactive && !session.trim().is_empty(),\n                    \"需要交互会话说明\"\n                );\n                ensure!(self.terminal.is_none(), \"hc 终端请分步创建和认领\");\n                ensure!(\n                    self.participant.get().is_none_or(|a| a.name == args.owner),\n                    Fault::new(\"PARTICIPANT_MISMATCH\", \"会话已绑定其他承担者\")\n                );\n            }\n            let owner = Actor {\n                name: args.owner.clone(),\n                ticket: None,\n                address: None,\n            };\n            let root = Fact::New {\n                owner: args.owner,\n                title: args.title,\n                slug: args.slug,\n                check: args.check,\n            };\n            let created = workflow::create_goal(\n                store,\n                user,\n                self.cwd.as_deref(),\n                root,\n                claim,\n                operation_id.as_deref(),\n            )?;\n            let receipt = created.receipt;\n            if let Some(event) = created.claim_event {\n                if created.enroll {\n                    self.enroll(owner, receipt.target);\n                }\n                return Ok(json!({\n                    \"target\": receipt.target, \"event\": receipt.event, \"claim_event\": event,\n                    \"claimed\": true, \"context\": created.context\n                }));\n            }\n            Ok(json!({\n                \"target\": receipt.target, \"event\": receipt.event,\n                \"action\": receipt.action, \"context\": created.context\n            }))\n        })\n    }\n}\n\n#[tool_router(router = goal_tools, vis=\"pub(super)\")]"
+ },
+ "cli": {
+  "file": "src/main.rs",
+  "label": "命令分发",
+  "line": 636,
+  "text": "fn run_cli() -> Result\u003c()> {\n    let cli = Cli::parse();\n    if let Command::Headers {\n        home,\n        port,\n        managed,\n    } = cli.command\n    {\n        return mcp::http::headers(home, port, managed);\n    }\n    if let Command::Track {\n        project,\n        port,\n        no_open,\n    } = cli.command\n    {\n        ensure!(\n            cli.actor.as_deref().is_none_or(|a| a == \"user\"),\n            \"追踪界面需要用户身份\"\n        );\n        ensure!(\n            cli.project.is_none() || project.is_none(),\n            \"请只指定一次 --project\"\n        );\n        return service::track(cli.db.as_deref(), cli.project.or(project), port, no_open);\n    }\n    if let Command::Serve { action, web_port } = cli.command {\n        ensure!(\n            cli.project.is_none() && cli.db.is_none() && cli.actor.is_none(),\n            \"serve 使用用户工作库\"\n        );\n        return service::run(action, web_port);\n    }"
+ },
+ "locate": {
+  "file": "src/project.rs",
+  "label": "选择项目",
+  "line": 203,
+  "text": "fn locate(\n    db: &Connection,\n    command: &Command,\n    selected: Option\u003c&str>,\n    managed: bool,\n) -> Result\u003cOption\u003c(i64, PathBuf)>> {\n    let entries = projects(db)?;\n    if let Some(key) = selected {\n        let (id, _, root) = select(&entries, key)?;\n        return Ok(Some((*id, root.clone())));\n    }\n    let cwd = env::current_dir()?.canonicalize()?;\n    if let Some(found) = enclosing(&entries, &cwd, matches!(command, Command::Init { .. }))? {\n        return Ok(Some(found));\n    }\n    if allows_user_catalog(command)\n        || (!managed && matches!(command, Command::Mcp { .. } | Command::New { .. }))\n    {\n        return Ok(None);\n    }\n    if !managed\n        && matches!(\n            command,\n            Command::Init { .. }\n                | Command::Pack {\n                    action: crate::pack::Action::Add { .. },\n                    ..\n                }\n        )\n    {\n        return Ok(Some((register(db, &cwd, None)?, cwd)));\n    }\n    bail!(\"当前目录未登记项目，请执行 orch project add . 或使用 --project\")"
+ },
+ "dbpath": {
+  "file": "src/project.rs",
+  "line": 148,
+  "label": "校验用户库",
+  "text": "pub(crate) fn database_path(explicit: Option\u003c&Path>) -> Result\u003cPathBuf> {\n    let path = home()?.join(\"orchestrator.sqlite3\");\n    let inherited = env::var_os(\"ORCH_DB\").map(PathBuf::from);\n    for requested in explicit.into_iter().chain(inherited.as_deref()) {\n        if requested == path {\n            continue;\n        }\n        let resolved = requested.canonicalize().ok().zip(path.canonicalize().ok());\n        ensure!(\n            resolved.is_some_and(|(requested, current)| requested == current),\n            \"--db 和 ORCH_DB 只能指向当前用户工作库，请使用 ORCH_HOME 选择用户目录。迁移旧库请取消路径参数后执行 orch project import\"\n        );\n    }\n    Ok(path)\n}"
+ },
+ "sources": {
+  "file": "src/pack/resolver.rs",
+  "label": "发现资源",
+  "line": 175,
+  "text": "pub fn sources(db: &Connection) -> Result\u003cVec\u003cSource>> {\n    let selection = scope(db)?;\n    let mut all = Sources::new();\n    let own = if selection.user() { USER } else { PROJECT };\n    for name in names(db, false)? {\n        let p = installed(db, &name)?;\n        all.insert((own, name), Source::registered(own, p));\n    }\n    if let Some(home) = &selection.home {\n        if !selection.user() {\n            let mut stmt = db.prepare(\n                \"SELECT name,path,enabled,revision,catalog FROM scoped_packs WHERE project_id=0\",\n            )?;\n            let mut rows = stmt.query([])?;\n            while let Some(row) = rows.next()? {\n                let p = Installed {\n                    path: PathBuf::from(row.get::\u003c_, String>(1)?),\n                    enabled: row.get(2)?,\n                    revision: row.get(3)?,\n                    catalog: serde_json::from_str(&row.get::\u003c_, String>(4)?)?,\n                };\n                all.insert((USER, row.get(0)?), Source::registered(USER, p));\n            }\n        }\n        discover(&mut all, USER, &home.join(\"packs\"))?;\n        if let Some(root) = &selection.root {\n            discover(&mut all, PROJECT, &root.join(\".orchestrator/packs\"))?;\n        }\n        let layers = Layers::load(&selection)?;\n        for source in all.values_mut() {\n            if source.scope == USER\n                && (layers.user.packs.disabled.contains(&source.name)\n                    || layers.project.packs.disabled.contains(&source.name))\n            {\n                source.enabled = false;\n            }\n        }\n    }\n    // Project sources precede user sources; names remain deterministic within a scope.\n    let mut ordered: Vec\u003c_> = all.into_values().collect();\n    ordered.sort_by_key(|source| source.scope == USER);\n    Ok(ordered)\n}"
+ },
+ "skills": {
+  "file": "src/pack/hosts.rs",
+  "label": "同步技能",
+  "line": 48,
+  "text": "    fn apply(&mut self, db: &Connection) -> Result\u003c()> {\n        let hosts = registered(db)?;\n        if hosts.is_empty() {\n            return Ok(());\n        }\n        let mut desired = BTreeMap::new();\n        let mut roots = Vec::new();\n        let effective = resolver::effective(db, \"skill\")?;\n        for (host, root) in hosts {\n            let folder = skills(&root, &host)?;\n            for (id, (record, _)) in &effective {\n                let (pack, skill) = id.split_once('/').context(\"Skill 名称无效\")?;\n                let source = record\n                    .path\n                    .parent()\n                    .context(\"Skill 路径无效\")?\n                    .to_path_buf();\n                ensure!(source.symlink_metadata()?.is_dir(), \"Skill 目录无效\");\n                ensure!(\n                    desired\n                        .insert(folder.join(skill), (source, pack.to_owned()))\n                        .is_none(),\n                    \"Skill 同名冲突 {skill}\"\n                );\n            }\n            roots.push(folder);\n        }\n        let mut stmt = db.prepare(\"SELECT destination,source FROM managed_skills\")?;\n        let owned = stmt\n            .query_map([], |r| {"
+ },
+ "sandbox": {
+  "file": "src/sandbox/mod.rs",
+  "label": "目录写保护",
+  "line": 8,
+  "text": "pub fn available() -> bool {\n    #[cfg(target_os = \"macos\")]\n    {\n        macos::available()\n    }\n    #[cfg(not(target_os = \"macos\"))]\n    {\n        false\n    }\n}\n\npub fn command(context: &ProjectContext, program: &OsStr) -> Result\u003cCommand> {\n    if context.lints.is_empty() {\n        return Ok(Command::new(program));\n    }\n\n    #[cfg(target_os = \"macos\")]\n    {\n        macos::command(context, program)\n    }\n    #[cfg(not(target_os = \"macos\"))]\n    {\n        anyhow::bail!(\"当前平台无法实施目录保护\")\n    }\n}"
+ },
+ "serve": {
+  "file": "src/service.rs",
+  "label": "启动共享服务",
+  "line": 81,
+  "text": "fn serve(home: &Path, web_port: u16) -> Result\u003c()> {\n    fs::create_dir_all(home)?;\n    let home = home.canonicalize()?;\n    let lock = platform::lock_file(home.join(\"serve.lock\"))?;\n    lock.try_lock().context(\"当前工作库已有 orch serve\")?;\n    let port = port()?;\n    let dir = home.join(\"http\");\n    if !dir.exists() {\n        platform::create_private_dir(&dir)?;\n    }\n    ensure!(dir.symlink_metadata()?.is_dir(), \"无效的服务目录\");\n    Instance::clear(&home)?;\n    let token = http::secret(&home)?;\n    let runtime = tokio::runtime::Builder::new_multi_thread()\n        .worker_threads(2)\n        .enable_all()\n        .build()?;\n    runtime.block_on(async {\n        let mcp = TcpListener::bind((\"127.0.0.1\", port))\n            .await\n            .context(\"无法监听本机 MCP 端口\")?;\n        let web = TcpListener::bind((\"127.0.0.1\", web_port))\n            .await\n            .context(\"无法监听本机追踪端口\")?;\n        project::open_http(&home, None, None)?;\n        let instance = Instance::new(port, web.local_addr()?.port())?;\n        let web_app = track::router(\n            home.join(\"orchestrator.sqlite3\"),\n            web.local_addr()?,\n            &instance.web_key,\n        );\n        let (shutdown, mut mcp_stop) = watch::channel(());\n        let mut web_stop = mcp_stop.clone();\n        let mcp_app = http::router(home.clone(), token).route(\n            \"/_orch/stop\",\n            stop_route(instance.stop_key.clone(), shutdown),\n        );\n        instance.publish(&home)?;\n        eprintln!(\n            \"Orchestrator · {} · Web 127.0.0.1:{}\",\n            http::url(port),\n            instance.web_port\n        );\n        let mcp = mcp.tap_io(|socket| {\n            let _ = socket.set_nodelay(true);\n        });\n        let mcp_server = axum::serve(mcp, mcp_app).with_graceful_shutdown(async move {\n            let _ = mcp_stop.changed().await;\n        });\n        let web_server = axum::serve(web, web_app).with_graceful_shutdown(async move {\n            let _ = web_stop.changed().await;\n        });\n        let result = tokio::try_join!(mcp_server, web_server);\n        Instance::clear(&home)?;\n        result?;\n        Ok(())\n    })\n}"
+ },
+ "invoke": {
+  "file": "src/mcp/http.rs",
+  "label": "HTTP请求绑定",
+  "line": 160,
+  "text": "    fn invoke(\n        &self,\n        mut request: CallToolRequestParams,\n        context: RequestContext\u003cRoleServer>,\n        state: &mut Participation,\n    ) -> Result\u003cCallToolResponse> {\n        let args = request.arguments.get_or_insert_with(Default::default);\n        let project = args\n            .remove(\"project\")\n            .map(serde_json::from_value::\u003cId>)\n            .transpose()?;\n        let fixed = self.managed_target.map(|p| p.0).or(state.project);\n        ensure!(\n            project\n                .zip(fixed)\n                .is_none_or(|(id, expected)| id == expected),\n            Fault::new(\"PROJECT_MISMATCH\", \"当前参与不能切换项目\")\n        );\n        let mut cwd = state.cwd.clone();\n        let mut check_directory = fixed.is_none();\n        if self.client.is_some()\n            && matches!(\n                request.name.as_ref(),\n                \"get_session\" | \"create_goal\" | \"start_goal\"\n            )\n            && let Some(value) = args.remove(\"cwd\")\n        {\n            let path: PathBuf = serde_json::from_value(value)?;\n            ensure!(\n                path.is_absolute() && path.is_dir(),\n                \"cwd 必须是有效的绝对目录\"\n            );\n            cwd = Some(path.canonicalize()?);\n            check_directory = true;\n        }\n        let directory = if check_directory {\n            cwd.as_deref()\n        } else {\n            None\n        };\n        let (mut store, index) = self.endpoint.checkout(project.or(fixed), directory)?;\n        if let Some((_, id)) = self.managed_target {\n            let goal = store.goal(id)?;\n            self.actor.authorize(&goal.owner, Some(&goal))?;\n            cwd = store.scope()?.root;\n        }\n        let server = Server {\n            routes: self.routes.clone(),"
+ },
+ "routes": {
+  "file": "src/mcp/session.rs",
+  "label": "会话工具权限",
+  "line": 14,
+  "text": "    pub(super) fn routes_for(actor: Option\u003c&Actor>, interactive: bool) -> ToolRouter\u003cSelf> {\n        let mut routes = Self::session_tools()\n            + Self::goal_tools()\n            + Self::query_tools()\n            + Self::execution_tools()\n            + Self::resource_tools()\n            + Self::collaboration_tools();\n        let admin = actor.is_some_and(|a| a.authorize(\"user\", None).is_ok());\n        if admin {\n            routes += Self::pack_tools();\n        }\n        if !admin {\n            for name in [\"register_project\", \"list_projects\"] {\n                routes.remove_route(name);\n            }\n        }\n        if actor.is_none() {\n            routes.remove_route(\"read_terminal\");\n            for tool in routes.list_all() {\n                if !tool\n                    .annotations\n                    .as_ref()\n                    .is_some_and(|a| a.read_only_hint == Some(true))\n                {\n                    routes.remove_route(&tool.name);\n                }\n            }\n        } else if actor.is_some_and(|a| a.ticket.is_some()) {\n            for name in [\n                \"register_project\",\n                \"create_goal\",\n                \"pause_goal\",\n                \"continue_goal\",\n                \"replace_goal\",\n                \"close_goal\",\n                \"feedback\",\n                \"claim_goal\",\n                \"resume\",\n                \"bind_terminal\",\n            ] {\n                routes.remove_route(name);\n            }\n        }\n        if !interactive {\n            routes.remove_route(\"restore_participation\");\n            routes.remove_route(\"start_goal\");\n        }\n        if !interactive && admin {\n            for name in [\n                \"claim_goal\",\n                \"resume\",\n                \"bind_terminal\",\n                \"update_plan\",\n                \"delegate\",\n                \"reply\",\n                \"submit\",\n                \"use_playbook\",\n                \"stop_playbook\",\n                \"send_message\","
+ },
+ "rules": {
+  "file": "src/work/rules.rs",
+  "line": 103,
+  "label": "目标业务规则",
+  "text": "fn validate(\n    goals: &impl GoalReader,\n    actor: &Actor,\n    target: Id,\n    g: &Goal,\n    fact: &Fact,\n) -> Result\u003c()> {\n    match fact {\n        Fact::New { owner, .. } => {\n            ensure!(owner != \"user\", \"user 保留给用户\");\n            return actor.authorize(\"user\", None);\n        }\n        Fact::Delegate { parent, owner, .. } => {\n            let mut upper = goals.read_goal(*parent)?;\n            actor.authorize(&upper.owner, Some(&upper))?;\n            upper.ensure_running()?;\n            ensure!(upper.phase() == Phase::Active, \"仅进行中的 Owner 可委托\");\n            ensure!(owner != \"user\", \"user 保留给用户\");\n            loop {\n                ensure!(&upper.owner != owner, \"不能委托给自己或上级\");\n                if upper.parent == 0 {\n                    return Ok(());\n                }\n                upper = goals.read_goal(upper.parent)?;\n            }\n        }\n        _ => {}\n    }\n    if matches!(fact, Fact::Feedback { .. }) {\n        g.ensure_open()?;\n    } else {\n        g.ensure_running()?;\n    }\n    match fact {\n        Fact::Feedback { .. } => actor.authorize(\"user\", None)?,\n        Fact::Accept { request, .. } | Fact::Reject { request, .. } => {\n            let parent = g.parent_goal(|id| goals.read_goal(id))?;\n            let reviewer = reviewer(parent.as_ref());\n            ensure!(\n                actor.name == reviewer,\n                Fault::new(\"PERMISSION_DENIED\", format!(\"应由 {reviewer} 复查\"))\n            );\n            actor.authorize(reviewer, parent.as_ref())?;\n            ensure!(\n                Some(*request) == g.request(),\n                Fault::new(\"REVIEW_REQUEST_STALE\", \"请求已失效\")\n            );\n        }\n        Fact::Claim(_) | Fact::Resume(_) => {\n            validate_participation(g, actor, matches!(fact, Fact::Resume(_)))?;\n            ensure!(\n                g.binding.is_none(),\n                \"已关联 herdr-core，请使用 launch 或 bind\"\n            );\n        }\n        Fact::Launch { .. } => anyhow::bail!(\"启动需通过终端协调\"),\n        _ => {\n            actor.authorize(&g.owner, Some(g))?;\n            ensure!(g.session.is_some(), \"请先认领\");\n            if let Fact::Reply { feedback, .. } = fact {\n                ensure!(g.pending.contains_key(feedback), \"反馈不存在或已答复\");\n            } else {\n                ensure!(g.request().is_none(), \"已送审，等待复查\");\n            }\n            if let Fact::Stop { path, .. } = fact {\n                ensure!(g.methods().any(|m| m.path == *path), \"方法未选用\");\n            }\n            if matches!(fact, Fact::Submit { .. }) {\n                ensure!(\n                    !goals.has_open_children(target)?,\n                    Fault::new(\"OPEN_CHILDREN\", \"仍有子目标未通过验收\")\n                );\n            }\n        }\n    }\n    Ok(())\n}"
+ },
+ "apply": {
+  "file": "src/work.rs",
+  "label": "应用事件",
+  "line": 236,
+  "text": "    pub fn apply(&mut self, number: Id, fact: Fact) {\n        match fact {\n            Fact::New {\n                owner,\n                title,\n                slug,\n                check,\n            } => {\n                self.owner = owner;\n                self.title = title;\n                self.slug = slug;\n                self.check = check;\n            }\n            Fact::Delegate {\n                parent,\n                owner,\n                title,\n                slug,\n                why,\n                check,\n            } => {\n                self.parent = parent;\n                self.owner = owner;\n                self.title = title;\n                self.slug = slug;\n                self.why = why;\n                self.check = check;\n            }\n            Fact::Pause { source, .. } => {\n                self.paused_by.insert(source);\n            }\n            Fact::Continue { source } => {\n                self.paused_by.remove(&source);\n            }\n            Fact::Close { replacement, .. } => {\n                self.closed = true;\n                self.replacement = replacement;\n                self.review = Review::Open;\n                self.paused_by.clear();\n                self.pending.clear();\n            }\n            Fact::Inherit { predecessor } => self.predecessor = Some(predecessor),\n            Fact::Launch {\n                terminal,\n                role_snapshot,\n            } => {\n                self.binding = Some(terminal);\n                if role_snapshot.is_some() {\n                    self.role_snapshot = role_snapshot;\n                }\n            }\n            Fact::Claim(s) | Fact::Resume(s) => {\n                self.session = Some(s.session);\n                self.binding = s.terminal;\n                if s.role_snapshot.is_some() {\n                    self.role_snapshot = s.role_snapshot;\n                }\n            }\n            Fact::Plan { text } => self.plan = text,\n            Fact::Use(method) => {\n                self.previous.clear();\n                self.method = Some(method);\n            }\n            Fact::Select(method) => {\n                self.remove_method(&method.path);\n                if let Some(prior) = self.method.replace(method) {\n                    self.previous.push(prior);\n                }\n            }\n            Fact::Stop { path, .. } => self.remove_method(&path),\n            Fact::Feedback { text } => {\n                self.pending.insert(number, text);\n            }\n            Fact::Reply { feedback, .. } => {"
+ },
+ "control": {
+  "file": "src/work/control.rs",
+  "label": "人工干预",
+  "line": 31,
+  "text": "    pub fn decide(self, goals: &Goals, target: Id) -> Result\u003cPlan> {\n        let root = goal(goals, target)?;\n        root.ensure_open()?;\n        let mut plan = Plan::default();\n        // Goal numbers increase on creation, so parents precede their children.\n        let mut scope = BTreeMap::from([(target, target)]);\n        for (&id, g) in goals.range(target..) {\n            if let Some(&branch) = scope.get(&g.parent)\n                && !g.done()\n                && !g.closed\n            {\n                scope.insert(id, if g.parent == target { id } else { branch });\n            }\n        }\n        match self {\n            Self::Pause { reason } => {\n                for id in scope.into_keys() {\n                    if !goals[&id].paused_by.contains(&target) {\n                        plan.changes.push((\n                            id,\n                            Fact::Pause {\n                                source: target,\n                                reason: if id == target { reason.clone() } else { None },\n                            },\n                        ));\n                    }\n                    // Repeating pause retries any unconfirmed interrupts.\n                    plan.interrupt.push(id);\n                }\n            }\n            Self::Continue { owner_only } => {\n                ensure!(root.paused_by.contains(&target), \"请从设置暂停的目标继续\");\n                for (id, branch) in scope {\n                    let sources = &goals[&id].paused_by;\n                    if !sources.contains(&target) {\n                        continue;\n                    }\n                    plan.changes.push((id, Fact::Continue { source: target }));\n                    if owner_only && id != target {\n                        // Leave each direct branch independently resumable.\n                        if !sources.contains(&branch) {\n                            plan.changes.push(("
+ },
+ "resolve": {
+  "file": "src/pack/resolver.rs",
+  "label": "选择资源来源",
+  "line": 257,
+  "text": "pub fn resolve(\n    db: &Connection,\n    kind: &str,\n    id: &str,\n    revision: Option\u003c&str>,\n) -> Result\u003c(String, String, String)> {\n    let (requested, plain) = split(id)?;\n    let (pack, item) = plain.split_once('/').context(\"请使用 包名/资源名\")?;\n    valid(pack)?;\n    valid(item)?;\n    let key = format!(\"{kind}/{item}\");\n    let mut disabled = false;\n    for source in sources(db)?\n        .into_iter()\n        .filter(|s| s.name == pack && requested.is_none_or(|r| r == s.scope))\n    {\n        if !source.enabled && revision.is_none() && !(kind == \"lint\" && requested == Some(USER)) {\n            disabled = true;\n            continue;\n        }\n        let Some(rev) = revision else {\n            if let Some((version, body)) = source.read_item(kind, item)? {\n                return Ok((source.scope.into(), version, body));\n            }\n            continue;\n        };\n        let mut catalog = {\n            if source.scope == PROJECT && !source.automatic {\n                repository::historical(db, pack, rev)?\n            } else {\n                let c = source.catalog(None)?;\n                let body = serde_json::to_string(&repository::fingerprints(&c))?;\n                ensure!(super::hash(&body) == rev, \"找不到历史版本\");\n                c\n            }\n        };\n        if let Some(body) = catalog.entries.remove(&key) {\n            return Ok((source.scope.into(), catalog.meta.version, body));\n        }\n    }\n    ensure!(!disabled, \"资源包 {pack} 已停用\");\n    anyhow::bail!(crate::fault::Fault::new(\n        \"RESOURCE_NOT_FOUND\","
+ },
+ "context": {
+  "file": "src/store/rules.rs",
+  "line": 30,
+  "label": "组装项目规则",
+  "text": "pub(crate) fn project_context(db: &Connection) -> Result\u003cProjectContext> {\n    let mut context = ProjectContext::default();\n    let mut stmt = db.prepare(\n        \"SELECT kind,reference,root,snapshot FROM project_rules ORDER BY kind,reference\",\n    )?;\n    let mut rows = stmt.query([])?;\n    while let Some(row) = rows.next()? {\n        let rule: Resource = serde_json::from_str(&row.get::\u003c_, String>(3)?)?;\n        ensure!(\n            rule.reference == row.get::\u003c_, String>(1)? && pack::hash(&rule.content) == rule.version,\n            \"规则快照损坏\"\n        );\n        match row.get::\u003c_, String>(0)?.as_str() {\n            \"policy\" => context.policies.push(rule),\n            \"lint\" => context.lints.push(ActiveLint {\n                root: PathBuf::from(row.get::\u003c_, String>(2)?),\n                rule,\n            }),\n            _ => anyhow::bail!(\"未知规则类型\"),\n        }\n    }\n    let scope = scope(db)?;\n    if scope.home.is_some() {\n        let layers = crate::config::Layers::load(&scope)?;\n        let defaults = pack::resolver::default_policies(db)?;\n        for id in defaults\n            .iter()\n            .filter(|id| !layers.user.policies.disabled.contains(id))\n            .chain(&layers.user.policies.enabled)\n            .filter(|id| !layers.project.policies.disabled.contains(id))\n            .chain(&layers.project.policies.enabled)\n        {\n            if context.policies.iter().any(|p| p.reference == *id) {\n                continue;\n            }\n            let policy = pack::resolve(db, \"policy\", id)?;\n            pack::validate_policy(id, &policy.content)?;\n            context.policies.push(policy);\n        }\n        let Some(root) = scope.root.as_ref() else {\n            return Ok(context);\n        };\n        for id in &layers.user.lints.enabled {\n            let (_, plain) = pack::resolver::split(id)?;\n            let reference = format!(\"user:{plain}\");\n            let rule = pack::resolve(db, \"lint\", &reference)?;\n            context.lints.push(ActiveLint {\n                root: root.clone(),\n                rule,\n            });\n        }\n        for id in &layers.project.lints.enabled {\n            if context.lints.iter().any(|p| p.rule.reference == *id) {\n                continue;\n            }\n            let rule = pack::resolve(db, \"lint\", id)?;\n            context.lints.push(ActiveLint {\n                root: root.clone(),\n                rule,\n            });\n        }\n    }\n    Ok(context)\n}"
+ },
+ "method": {
+  "file": "src/workflow.rs",
+  "line": 162,
+  "label": "方法与资源快照",
+  "text": "pub fn select_playbook(\n    store: &mut Store,\n    actor: &Actor,\n    target: Id,\n    id: &str,\n    reason: &str,\n    operation_id: Option\u003c&str>,\n) -> Result\u003cReceipt> {\n    store.project_write(None, |tx| {\n        store::once(\n            tx,\n            actor,\n            operation_id,\n            &(\"select\", target, id, reason),\n            || {\n                let method = selected_method(pack::CatalogReader::new(tx), id, reason.to_owned())?;\n                let mut receipt = store::apply_change(\n                    tx,\n                    actor,\n                    Change {\n                        target,\n                        fact: Fact::Select(method),\n                        notify: false,\n                    },\n                )?;\n                receipt.action = \"use\".into();\n                Ok(receipt)\n            },\n        )\n    })\n}\n\nfn selected_method(catalog: pack::CatalogReader\u003c'_>, id: &str, reason: String) -> Result\u003cMethod> {\n    let resource = catalog.resolve(\"playbook\", id)?;\n    Ok(Method {\n        path: resource.reference,\n        source: resource.source,\n        reason,\n        revision: resource.revision,\n        version: resource.version,\n        pack_version: Some(resource.pack_version),\n        content: resource.content,\n    })\n}\n\n/// Only called after the runtime verified the live terminal and its pending launch."
+ },
+ "kick": {
+  "file": "src/delivery.rs",
+  "label": "唤醒调度",
+  "line": 85,
+  "text": "pub fn kick(store: &mut Store, target: Id) {\n    if let Err(error) = spawn(store, target) {\n        eprintln!(\"消息已暂存，启动投递失败：{error}\");\n    }\n}\n\nfn spawn(store: &mut Store, target: Id) -> Result\u003c()> {\n    let g = store.goal(target)?;\n    if !g.running_allowed() || !store.pending_messages(target)? {\n        return Ok(());\n    }\n    let Some(binding) = &g.binding else {\n        return Ok(());\n    };\n    let core = &binding.core;\n    let path = store.path()?;\n    // Avoid spawning a contender on every enqueue. The winner rechecks the\n    // queue after unlocking, closing the race with a concurrent last enqueue.\n    let Some(lock) = dispatcher::try_lock(path, core)? else {\n        return Ok(());\n    };\n    drop(lock);\n    let mut command = Command::new(env::current_exe()?);\n    command\n        .args(store.scope()?.args(Path::new(path))?)\n        .args([\"dispatcher\", core])\n        .stdin(Stdio::null())\n        .stdout(Stdio::null())\n        .stderr(Stdio::null());\n    let mut child = platform::background(&mut command)?;\n    thread::spawn(move || {\n        let _ = child.wait();\n    });\n    Ok(())\n}"
+ },
+ "dispatch": {
+  "file": "src/delivery/dispatcher.rs",
+  "label": "后台调度",
+  "line": 228,
+  "text": "fn dispatch(db: &Store, core: &str, queue: &mut Queue) -> Result\u003c()> {\n    let path = Path::new(db.path()?);\n    let mut watch: Option\u003cWatch> = None;\n    let mut last_active = Instant::now();\n    let mut scan = Instant::now();\n    let mut backoff = 1;\n    while path.exists() {\n        queue.collect();\n        if Instant::now() >= scan {\n            match queue.scan(db, core) {\n                Err(error) if busy(&error) => {\n                    thread::sleep(SCAN);\n                    continue;\n                }\n                result => result?,\n            }\n            if let Some(current) = &watch {\n                queue.refresh(&current.snapshot, None);\n            }\n            scan = Instant::now() + SCAN;\n        }\n        if queue.tasks.is_empty() && queue.running.is_empty() {\n            watch = None;\n            if last_active.elapsed() >= pool::IDLE {\n                break;\n            }\n            thread::sleep(SCAN);\n            continue;\n        }\n        let connected = match watch.take() {\n            Some(current) => Ok(current),\n            None => Watch::open(core).inspect(|current| queue.refresh(&current.snapshot, None)),\n        };\n        if let Ok(mut current) = connected {\n            queue.schedule(path)?;\n            if !queue.live.is_empty() || !queue.running.is_empty() {\n                last_active = Instant::now();\n            } else if last_active.elapsed() >= pool::IDLE {\n                break;\n            }\n            if current.update(queue).is_ok() {\n                watch = Some(current);\n                backoff = 1;\n                continue;\n            }\n        }\n        if queue.running.is_empty() && last_active.elapsed() >= pool::IDLE {\n            break;\n        }\n        thread::sleep(Duration::from_secs(backoff));\n        backoff = (backoff * 2).min(8);\n    }\n    Ok(())\n}\n\npub fn run(db: Store, core: &str) -> Result\u003c()> {\n    let path = Path::new(db.path()?);\n    while let Some(lock) = try_lock(db.path()?, core)? {\n        let mut queue = Queue::default();\n        dispatch(&db, core, &mut queue)?;\n        drop(lock);\n        if !path.exists() {\n            break;\n        }\n        // A concurrent enqueue might have observed our lock after the final scan.\n        let old = std::mem::take(&mut queue.tasks);\n        queue.scan(&db, core)?;\n        if queue.tasks.iter().all(|(key, task)| {\n            old.get(key)\n                .is_some_and(|prior| prior.binding == task.binding)\n        }) {\n            break;\n        }\n    }\n    Ok(())"
+ },
+ "deliver": {
+  "file": "src/delivery.rs",
+  "label": "投递并确认",
+  "line": 121,
+  "text": "fn deliver(store: &mut Store, target: Id, binding: &Binding) -> Result\u003cbool> {\n    // Use the original per-goal lock during upgrades, alongside the Core lock.\n    let lock = store.operation_lock(&format!(\"G{target}\"))?;\n    lock.try_lock()?;\n    let mut rpc = Rpc::connect(false)?;\n    let policy = crate::host::delivery(&binding.host);\n    let info = rpc.observe(binding)?;\n    if info.state != State::Live\n        || (policy.requires_idle() && info.status != Some(AgentState::Idle))\n    {\n        return Ok(false);\n    }\n    // Never hold this guard while waiting for idle. A pause can interrupt that wait.\n    let guard = store.operation_lock(&format!(\"G{target}.send\"))?;\n    guard.lock_shared()?;\n    let Some(batch) = store.batch(target, binding)? else {\n        return Ok(false);\n    };\n    if batch.last == 0 {\n        return Ok(false);\n    }\n    let mut lines = batch.lines;\n    if batch.resume {\n        lines.insert(0, format!(\"G{target} 已恢复。先核对当前目标、现场修改、下级状态和暂停期间的反馈，再继续有效工作。\"));\n    }\n    if batch.remind {\n        lines.push(format!(\"请查看 G{target} 的工作记录，处理反馈和直属送审。\"));\n    }\n    if !lines.is_empty() {\n        rpc.send_input(binding, policy.render(&lines), policy.requires_idle())?;\n    }\n    store.delivered(target, batch.last)?;\n    Ok(true)\n}"
+ },
+ "schema": {
+  "file": "src/store/scoped.rs",
+  "label": "分项目表结构",
+  "line": 7,
+  "text": "const TABLES: &[(&str, &str)] = &[\n    (\n        \"events\",\n        \"id INTEGER,stamp TEXT DEFAULT CURRENT_TIMESTAMP,actor TEXT NOT NULL,action TEXT NOT NULL,target INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(project_id,id)\",\n    ),\n    (\n        \"goal_view_v1\",\n        \"target INTEGER,last_id INTEGER NOT NULL,state TEXT NOT NULL,PRIMARY KEY(project_id,target)\",\n    ),\n    (\n        \"deliveries\",\n        \"id INTEGER,message TEXT,target INTEGER NOT NULL,event INTEGER,delivered INTEGER DEFAULT 0,PRIMARY KEY(project_id,id)\",\n    ),\n    (\n        \"herdr_space\",\n        \"project INTEGER,space TEXT NOT NULL,PRIMARY KEY(project_id,project)\",\n    ),\n    (\n        \"herdr_tabs\",\n        \"owner TEXT,tab TEXT NOT NULL,PRIMARY KEY(project_id,owner),UNIQUE(project_id,tab)\",\n    ),\n    (\n        \"launches\",\n        \"target INTEGER,ticket TEXT UNIQUE NOT NULL,core TEXT,host TEXT,role TEXT,actor TEXT,PRIMARY KEY(project_id,target)\",\n    ),\n    (\n        \"launch_roles\",\n        \"ticket TEXT,snapshot TEXT,PRIMARY KEY(project_id,ticket)\",\n    ),\n    (\n        \"packs\",\n        \"name TEXT,path TEXT NOT NULL,enabled INTEGER NOT NULL,revision TEXT NOT NULL,catalog TEXT NOT NULL,PRIMARY KEY(project_id,name),UNIQUE(project_id,path)\",\n    ),\n    (\n        \"pack_versions\",\n        \"name TEXT,revision TEXT,snapshot TEXT,PRIMARY KEY(project_id,name,revision)\",\n    ),\n    (\n        \"project_hosts\",\n        \"host TEXT,root TEXT NOT NULL,PRIMARY KEY(project_id,host)\",\n    ),\n    (\n        \"managed_skills\",\n        \"destination TEXT,source TEXT,pack TEXT,PRIMARY KEY(project_id,destination)\",\n    ),\n    (\n        \"project_rules\",\n        \"kind TEXT,reference TEXT,root TEXT,snapshot TEXT,PRIMARY KEY(project_id,kind,reference)\",\n    ),\n    (\n        \"external_workspaces\",\n        \"goal INTEGER,terminal TEXT,cwd TEXT,PRIMARY KEY(project_id,goal)\",\n    ),\n    (\n        \"workspaces\",\n        \"id INTEGER,goal INTEGER,sequence INTEGER,claim INTEGER,manifest TEXT,cleaned INTEGER DEFAULT 0,PRIMARY KEY(project_id,id),UNIQUE(project_id,goal,sequence)\",\n    ),\n    (\n        \"run_terminals\",\n        \"ticket TEXT,binding TEXT,PRIMARY KEY(project_id,ticket)\",\n    ),\n    (\n        \"workspace_runs\",\n        \"workspace INTEGER,sequence INTEGER,ticket TEXT UNIQUE,host TEXT,profile TEXT,config TEXT,prepared TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,state TEXT DEFAULT 'reserved',PRIMARY KEY(project_id,workspace,sequence)\",\n    ),\n];"
+ },
+ "bind": {
+  "file": "src/store/scoped.rs",
+  "label": "项目视图",
+  "line": 145,
+  "text": "pub fn bind(db: &Connection, id: i64, home: Option\u003c&Path>, root: Option\u003c&Path>) -> Result\u003c()> {\n    db.execute_batch(\"CREATE TEMP TABLE selection(id INTEGER,home TEXT,root TEXT);\")?;\n    db.execute(\n        \"INSERT INTO selection VALUES(?,?,?)\",\n        (\n            id,\n            home.map(|p| p.to_str().context(\"用户目录编码无效\"))\n                .transpose()?,\n            root.and_then(Path::to_str),\n        ),\n    )?;\n    for (name, _) in TABLES {\n        let fields = columns(db, name)?;\n        let mut keys = vec![format!(\"project_id={id}\")];\n        let mut values = vec![id.to_string()];\n        let mut updates = vec![];\n        let mut names = vec![];\n        for (field, key, default) in fields {\n            if key {\n                keys.push(format!(\"{field}=old.{field}\"));\n            }\n            // Notifications are deleted on completion. Never recycle an ID still in a delivery batch.\n            let value = if field == \"id\" && *name == \"deliveries\" {\n                format!(\n                    \"coalesce(new.id,(SELECT last_id+1 FROM delivery_sequence WHERE project_id={id}),1)\"\n                )\n            } else if field == \"id\" {\n                format!(\n                    \"coalesce(new.id,(SELECT coalesce(max(id),0)+1 FROM scoped_{name} WHERE project_id={id}))\"\n                )\n            } else if let Some(default) = default {\n                format!(\"coalesce(new.{field},{default})\")\n            } else {\n                format!(\"new.{field}\")\n            };\n            values.push(value);\n            updates.push(format!(\"{field}=new.{field}\"));\n            names.push(field);\n        }\n        let columns = names.join(\",\");\n        let values = values.join(\",\");\n        let updates = updates.join(\",\");\n        let keys = keys.join(\" AND \");\n        // Only static schema identifiers and a validated integer enter SQL.\n        db.execute_batch(&format!(\"\n            CREATE TEMP VIEW {name} AS SELECT {columns} FROM main.scoped_{name} WHERE project_id={id};\n            CREATE TEMP TRIGGER add_{name} INSTEAD OF INSERT ON {name} BEGIN\n                INSERT INTO scoped_{name}(project_id,{columns}) VALUES({values});\n            END;\n            CREATE TEMP TRIGGER change_{name} INSTEAD OF UPDATE ON {name} BEGIN\n                UPDATE scoped_{name} SET {updates} WHERE {keys};\n            END;\n            CREATE TEMP TRIGGER remove_{name} INSTEAD OF DELETE ON {name} BEGIN\n                DELETE FROM scoped_{name} WHERE {keys};\n            END;\"))?;\n    }"
+ },
+ "event": {
+  "file": "src/store/events.rs",
+  "line": 235,
+  "label": "事件与通知入队",
+  "text": "pub(crate) fn apply_change(\n    tx: &rusqlite::Transaction\u003c'_>,\n    actor: &Actor,\n    change: Change,\n) -> Result\u003cReceipt> {\n    let Decision {\n        target,\n        current,\n        fact,\n        recipient,\n    } = change.decide(tx, actor)?;\n    check_resources(tx, target, &fact)?;\n    let (event, action) = append_to(tx, &actor.name, target, current, fact)?;\n    if let Some(dest) = recipient.filter(|id| *id != 0) {\n        enqueue(tx, dest, None, Some(event))?;\n    }\n    Ok(Receipt {\n        target,\n        event,\n        action,\n        recipient,\n    })"
+ },
+ "start": {
+  "file": "src/runtime.rs",
+  "line": 217,
+  "label": "启动预留与发布",
+  "text": "        let snapshot = if let Some(snapshot) = &current.role_snapshot {\n            Some(snapshot.clone())\n        } else if role.contains('/') {\n            Some(crate::pack::resolve(db, \"role\", &role)?)\n        } else {\n            None\n        };\n        let mut op = store::reserve(db, id, rpc.core.clone(), host, role, &actor.name)?;\n        if let Some(snapshot) = snapshot {\n            store::pin_role(db, &mut op, snapshot)?;\n        }\n        let placement = store::placement(db, &current.owner, inherited, None)?;\n        let (manifest, sequence, first) =\n            store::workspace::allocate(db, id, current, &op, &context.project)?;\n        let layout = manifest.layout(sequence, adapter.id());\n        let (mut spec, rules) = context.resolve(id, current, &op, &layout, config)?;\n        spec.http_port = scope\n            .home\n            .as_deref()\n            .and_then(crate::mcp::http::active_port);\n        let plan = adapter.prepare(&spec, &layout)?;\n        let run = crate::workspace::PreparedRun {\n            layout,\n            plan,\n            rules,\n        };\n        store::workspace::save_run(\n            db,\n            manifest.id,\n            sequence,\n            &op,\n            profile.as_deref(),\n            &spec.profile,\n            &run,\n        )?;\n        let publication = crate::workspace::Publication::create(&manifest, &run, first)?;\n        Ok((op, placement, publication))\n    })?;\n    publication.commit();\n    let binding = rpc\n        .start(\n            &op,\n            id,\n            (&scope, &path.canonicalize()?),\n            &program,\n            placement,\n            parent,\n        )\n        .with_context(|| format!(\"启动回执未确认，请执行 recover {id}\"))?;\n    let address = binding.address.clone();\n    confirm(store, id, &op, binding)?;\n    Ok(address)\n}"
+ },
+ "recover": {
+  "file": "src/runtime.rs",
+  "label": "恢复启动",
+  "line": 297,
+  "text": "pub fn recover(store: &mut Store, actor: &Actor, id: Id) -> Result\u003cOption\u003c(String, String)>> {\n    let op = store.write(|db, goals| {\n        actor.manage(goals, goal(goals, id)?)?;\n        store::pending(db, id)?.context(\"没有待确认的启动操作，请使用 live\")\n    })?;\n    if let Some(binding) = herdr::rpc::Rpc::connect(true)?.lookup(&op)? {\n        let address = binding.address.clone();\n        confirm(store, id, &op, binding)?;\n        return Ok(Some((op.host, address)));\n    }\n    store.write(|db, _| {\n        ensure!(store::release(db, id, &op.ticket)?, \"启动已由其他会话处理\");\n        store::workspace::confirm(db, &op.ticket, None)?;\n        Ok(())\n    })?;\n    Ok(None)\n}"
+ },
+ "profile": {
+  "file": "src/host.rs",
+  "label": "宿主配置选择",
+  "line": 41,
+  "text": "    pub fn resolve(\n        mut layers: crate::config::Layers,\n        requested: Option\u003cString>,\n        name: Option\u003cString>,\n    ) -> Result\u003c(String, Option\u003cString>, Self)> {\n        let defaults = layers.defaults();\n        let name = name.or_else(|| {\n            defaults.profile.filter(|key| {\n                let profile = layers\n                    .project\n                    .profiles\n                    .get(key)\n                    .or_else(|| layers.user.profiles.get(key));\n                let project_host = layers\n                    .project\n                    .defaults\n                    .host\n                    .as_ref()\n                    .filter(|_| layers.project.defaults.profile.is_none());\n                requested.as_ref().or(project_host).is_none_or(|host| {\n                    host != \"console\"\n                        && profile\n                            .and_then(|p| p.host.as_ref())\n                            .is_none_or(|h| h == host)\n                })\n            })\n        });\n        let profile = match name.as_ref() {\n            None => Self::default(),\n            Some(key) => layers\n                .project\n                .profiles\n                .remove(key)\n                .or_else(|| layers.user.profiles.remove(key))\n                .with_context(|| format!(\"未知运行配置 {key}\"))?,\n        };\n        let host = requested\n            .or_else(|| profile.host.clone())\n            .or(defaults.host)\n            .context(\"请指定宿主或 defaults.host\")?;\n        let adapter = adapter(&host)?;\n        ensure!(\n            profile.host.as_deref().is_none_or(|h| h == adapter.id()),\n            \"运行配置与宿主不匹配\"\n        );\n        let caps = adapter.capabilities();\n        for value in [&profile.model, &profile.reasoning_effort]\n            .into_iter()\n            .flatten()\n        {\n            ensure!(\n                !value.trim().is_empty()\n                    && !value.starts_with('-')\n                    && !value.chars().any(char::is_control),"
+ },
+ "layout": {
+  "file": "src/workspace/mod.rs",
+  "label": "工作区路径",
+  "line": 70,
+  "text": "impl Manifest {\n    pub fn root(&self) -> PathBuf {\n        self.project\n            .join(\".orchestrator/workspaces\")\n            .join(directory(self.goal, &self.role, &self.slug, self.sequence))\n    }\n\n    pub fn layout(&self, sequence: Id, host: &str) -> Layout {\n        let root = self.root();\n        let run = root.join(\"runs\").join(format!(\"r{sequence:02}-{host}\"));\n        Layout {\n            project: self.project.clone(),\n            root,\n            run,\n        }\n    }"
+ },
+ "publish": {
+  "file": "src/workspace/files.rs",
+  "label": "创建工作区",
+  "line": 63,
+  "text": "    pub fn create(manifest: &Manifest, run: &PreparedRun, first: bool) -> Result\u003cSelf> {\n        let layout = &run.layout;\n        let root = &layout.root;\n        let base = layout.project.join(\".orchestrator\");\n        ensure_directory(&base)?;\n        ensure_directory(&base.join(\"workspaces\"))?;\n        let guard = if first {\n            create(root)?;\n            let guard = Self(Some(root.clone()));\n            write(\n                &root.join(\"workspace.toml\"),\n                &toml::to_string_pretty(manifest)?,\n            )?;\n            create(&layout.scratch())?;\n            create(&root.join(\"runs\"))?;\n            create(&layout.run)?;\n            guard\n        } else {\n            directory(root)?;\n            verify_file(\n                &root.join(\"workspace.toml\"),\n                &toml::to_string_pretty(manifest)?,\n            )?;\n            directory(&layout.scratch())?;\n            directory(&root.join(\"runs\"))?;\n            create(&layout.run)?;\n            Self(Some(layout.run.clone()))\n        };\n        for relative in run.plan.files.keys().chain(run.plan.links.keys()) {\n            let path = managed_path(&layout.run, relative)?;\n            fs::create_dir_all(path.parent().context(\"缺少配置目录\")?)?;\n        }\n        for (relative, text) in &run.plan.files {\n            write(&layout.run.join(relative), text)?;\n        }\n        for (relative, source) in &run.plan.links {\n            crate::platform::link_directory(source, layout.run.join(relative))?;\n        }\n        Ok(guard)\n    }\n\n    pub fn commit(mut self) {"
+ },
+ "cwd": {
+  "file": "src/host.rs",
+  "label": "选择工作目录",
+  "line": 125,
+  "text": "impl LaunchPlan {\n    pub fn new(spec: &AgentSpec, layout: &Layout) -> Self {\n        let cwd = match spec.profile.mode {\n            Mode::Project => layout.project.clone(),\n            Mode::Workspace => layout.run.clone(),\n        };\n        Self {\n            cwd,\n            args: vec![],\n            files: BTreeMap::new(),\n            links: BTreeMap::new(),\n        }\n    }\n\n    pub fn add_skills(&mut self, folder: &str, spec: &AgentSpec) {\n        for (name, source) in &spec.skills {\n            self.links\n                .insert(Path::new(folder).join(\"skills\").join(name), source.clone());\n        }\n    }\n}"
+ },
+ "clean": {
+  "file": "src/workspace/files.rs",
+  "label": "清理前核对",
+  "line": 138,
+  "text": "/// are allowed, but every remaining file must still match the recorded plan.\npub fn clean(\n    workspace: &Workspace,\n    runs: &[PreparedRun],\n    dry_run: bool,\n    resuming: bool,\n) -> Result\u003c()> {\n    let root = &workspace.path;\n    let present = |path: &Path| -> Result\u003cbool> {\n        match path.symlink_metadata() {\n            Ok(_) => Ok(true),\n            Err(e) if resuming && e.kind() == std::io::ErrorKind::NotFound => Ok(false),\n            Err(e) => Err(e.into()),\n        }\n    };\n    if !present(root)? {\n        return Ok(());\n    }\n    directory(root)?;\n    let manifest_path = root.join(\"workspace.toml\");\n    if present(&manifest_path)? {\n        verify_file(\n            &manifest_path,\n            &toml::to_string_pretty(&workspace.manifest)?,\n        )?;\n    }\n    let mut files = vec![manifest_path];\n    let mut dirs = BTreeSet::from([root.clone(), workspace.scratch.clone(), root.join(\"runs\")]);\n    for (record, run) in workspace.runs.iter().zip(runs) {\n        ensure!(\n            run.layout.root == *root\n                && run.layout.run == record.path\n                && record.path.parent() == Some(root.join(\"runs\").as_path()),\n            \"运行路径不匹配\"\n        );\n        dirs.insert(record.path.clone());\n        for relative in run.plan.files.keys().chain(run.plan.links.keys()) {\n            let path = managed_path(&record.path, relative)?;\n            if present(&path)? {\n                directory(path.parent().context(\"缺少配置目录\")?)?;\n                if let Some(text) = run.plan.files.get(relative) {\n                    verify_file(&path, text)?;\n                } else {\n                    ensure!(\n                        crate::platform::link_matches(&path, &run.plan.links[relative]),\n                        \"Skill 链接已变化\"\n                    );\n                }\n            }\n            for ancestor in path.ancestors().skip(1).take_while(|p| *p != record.path) {\n                dirs.insert(ancestor.to_owned());\n            }\n            files.push(path);\n        }\n    }\n    for dir in &dirs {\n        if !present(dir)? {\n            continue;\n        }\n        directory(dir)?;\n        for entry in fs::read_dir(dir)? {\n            let path = entry?.path();\n            ensure!(\n                dirs.contains(&path) || files.contains(&path),\n                \"存在未托管文件 {}\",\n                path.display()\n            );\n        }\n    }\n    if !dry_run {\n        for file in files.into_iter().rev() {\n            if present(&file)? {\n                if file.read_link().is_ok() {\n                    crate::platform::unlink_directory(file)?;\n                } else {"
+ },
+ "worker": {
+  "file": "src/runtime.rs",
+  "label": "托管执行",
+  "line": 315,
+  "text": "pub fn worker(\n    store: &mut Store,\n    path: &Path,\n    id: Id,\n    ticket: String,\n    program: String,\n) -> Result\u003c()> {\n    let address = env::var(\"HC_TERMINAL_ID\")?;\n    // hc can run the worker before returning the launch response to its caller.\n    for _ in 0..100 {\n        let pending = store.pending_launch(id)?;\n        match pending {\n            None => break,\n            Some(op) if op.ticket == ticket => thread::sleep(Duration::from_millis(50)),\n            _ => bail!(\"启动已失效\"),\n        }\n    }\n    // If the caller disappeared, reconcile using the label on this very terminal.\n    if let Some(op) = store.pending_launch(id)? {\n        ensure!(op.ticket == ticket, \"启动凭据已失效\");\n        let mut rpc = herdr::rpc::Rpc::connect(false)?;\n        let info = rpc.local_terminal(&address)?;\n        let binding = herdr::binding(&info, &rpc.core, Some(&op))?;\n        confirm(store, id, &op, binding)?;\n    }\n    let prepared = store.prepared(&ticket)?;\n    crate::workspace::files::verify(&prepared)?;\n    let current_rules = store.context()?;\n    ensure!(\n        serde_json::to_value(&current_rules)? == serde_json::to_value(&prepared.rules)?,\n        \"启动期间规则变化，请重新启动\"\n    );\n    store.write(|db, goals| {\n        let g = goal(goals, id)?;\n        let b = g.binding.as_ref().context(\"绑定已失效\")?;\n        ensure!(\n            !g.done() && b.ticket.as_ref() == Some(&ticket) && b.address == address,\n            \"终端不匹配\"\n        );\n        let actor = Actor {\n            name: g.owner.clone(),\n            ticket: Some(ticket.clone()),\n            address: Some(address.clone()),\n        };\n        crate::workflow::bind_session(db, id, g, &actor, b.clone(), None)?;\n        Ok(())\n    })?;\n    crate::delivery::kick(store, id);\n    let goals = store.snapshot()?;\n    let g = goal(&goals, id)?;\n    let b = g.binding.as_ref().context(\"缺少绑定\")?;\n    let actor = Actor {\n        name: g.owner.clone(),\n        ticket: Some(ticket.clone()),\n        address: Some(address),\n    };\n    actor.authorize(&g.owner, Some(g))?;\n    g.ensure_running()?;\n    if crate::host::is_console(&b.host) {\n        return crate::console(store, id, actor);\n    }\n    let mut cmd = crate::lint::command(&current_rules, program.as_ref())?;\n    let scope = store.scope()?;\n    if scope.id > 0 {\n        cmd.env(\"ORCH_PROJECT_ID\", scope.id.to_string());\n        cmd.env(\n            \"ORCH_MCP_TOKEN\",\n            format!(\"{}.{id}.{ticket}.{}\", scope.id, b.address),\n        );\n    }\n    crate::herdr::pool::close_idle();\n    crate::platform::foreground(\n        cmd.current_dir(&prepared.plan.cwd)\n            .env(\"ORCH_MANAGED\", \"1\")\n            .env(\"ORCH_TICKET\", ticket)\n            .env(\"ORCH_ACTOR\", &g.owner)\n            .env(\"ORCH_TARGET\", id.to_string())\n            .env(\"ORCH_DB\", path)\n            .env(\"ORCH_PROJECT\", &prepared.layout.project)\n            .env(\"ORCH_WORKSPACE\", &prepared.layout.root)\n            .env(\"ORCH_SCRATCH\", prepared.layout.scratch())\n            .env(\"ORCH_RUN\", &prepared.layout.run)\n            .args(prepared.plan.args),\n    )\n}"
+ },
+ "auth": {
+  "file": "src/mcp/http/access.rs",
+  "label": "解析参与凭据",
+  "line": 83,
+  "text": "pub(super) fn managed(home: &Path, bearer: &str) -> Result\u003c(Id, Id, Actor)> {\n    let mut parts = bearer.splitn(4, '.');\n    let project: Id = parts.next().context(\"project\")?.parse()?;\n    let target: Id = parts.next().context(\"target\")?.parse()?;\n    let ticket = parts.next().context(\"ticket\")?;\n    let address = parts.next().context(\"terminal\")?;\n    ensure!(project > 0 && target > 0 && ticket.len() == 32, \"凭据无效\");\n    let goal = crate::store::scoped::binding_goal(home, project, target)?;\n    let actor = Actor {\n        name: goal.owner.clone(),\n        ticket: Some(ticket.into()),\n        address: Some(address.into()),\n    };\n    actor.authorize(&goal.owner, Some(&goal))?;\n    Ok((project, target, actor))\n}"
+ },
+ "actor": {
+  "file": "src/work/rules.rs",
+  "label": "身份与目标权限",
+  "line": 11,
+  "text": "impl Actor {\n    pub fn authorize(&self, expected: &str, principal: Option\u003c&Goal>) -> Result\u003c()> {\n        ensure!(\n            self.name == expected,\n            Fault::new(\"PERMISSION_DENIED\", format!(\"需要 {expected} 操作\"))\n        );\n        let binding = principal.and_then(|g| g.binding.as_ref());\n        if let Some(ticket) = &self.ticket {\n            ensure!(\n                binding.and_then(|b| b.ticket.as_ref()) == Some(ticket),\n                Fault::new(\"PARTICIPATION_STALE\", \"当前终端不持有有效参与\")\n            );\n        }\n        if let (Some(address), Some(binding)) = (&self.address, binding) {\n            ensure!(\n                address == &binding.address,\n                Fault::new(\"PERMISSION_DENIED\", \"请从当前绑定终端操作\")\n            );\n        }\n        Ok(())\n    }\n    pub fn manage(&self, goals: &Goals, g: &Goal) -> Result\u003c()> {\n        if self.name == \"user\" {\n            return self.authorize(\"user\", None);\n        }\n        if self.name == g.owner {\n            return self.authorize(&g.owner, Some(g));\n        }\n        let parent = g.parent_goal(|id| goal(goals, id))?;\n        self.authorize(reviewer(parent), parent)\n    }\n}\n\nfn reviewer(parent: Option\u003c&Goal>) -> &str {\n    parent.map_or(\"user\", |goal| goal.owner.as_str())\n}"
+ },
+ "terminal": {
+  "file": "src/herdr.rs",
+  "label": "启动终端",
+  "line": 196,
+  "text": "    pub fn start(\n        &mut self,\n        op: &Launch,\n        id: Id,\n        project: (&crate::project::Scope, &std::path::Path),\n        program: &str,\n        placement: (String, String),\n        parent: Option\u003c&str>,\n    ) -> Result\u003cBinding> {\n        let (space, tab) = placement;\n        let mut argv = vec![\n            env::current_exe()?\n                .to_str()\n                .context(\"程序路径无效\")?\n                .to_owned(),\n        ];\n        let (scope, db) = project;\n        argv.extend(scope.args(db)?);\n        argv.extend([\n            \"worker\".into(),\n            id.to_string(),\n            op.ticket.clone(),\n            program.to_owned(),\n        ]);\n        let request = json!({\n            \"argv\":argv,\n            \"cwd\":scope.root.as_deref().context(\"缺少项目路径\")?,\n            \"name\":format!(\"orch-{}\",&op.ticket[..16]),\n            \"labels\":{\"orch\":op.ticket,\"goal\":id.to_string(),\"herdr.space\":space,\"herdr.tab\":tab},\n            \"parent\":parent,\n            \"no_parent\":parent.is_none(),\n            \"outlive_parent\":parent.is_some(),\n            \"no_notify\":true,\n            \"wait\":false,\n            \"env\":endpoint::worker_env(db)?,\n        });\n        let info = self.call(\"terminal.run\", request)?;\n        binding(&info, &self.core, Some(op))\n    }\n    pub fn lookup(&mut self, op: &Launch) -> Result\u003cOption\u003cBinding>> {\n        ensure!(self.core == op.core, \"请切回原 hc 实例\");\n        let list = self.call(\n            \"terminal.list\",\n            json!({\"all\":true,\"labels\":{\"orch\":op.ticket}}),\n        )?;\n        let terms = list[\"terminals\"].as_array().context(\"无法核对终端列表\")?;\n        ensure!(terms.len() \u003c= 1, \"同一操作存在多个终端，需人工核对\");"
+ },
+ "observation": {
+  "file": "src/herdr.rs",
+  "label": "终端状态观察",
+  "line": 66,
+  "text": "    core: String,\n    terminals: HashMap\u003cString, Value>,\n}\n\nimpl Snapshot {\n    pub fn from_list(core: String, mut list: Value) -> Result\u003cSelf> {\n        let mut terminals = HashMap::new();\n        for info in list[\"terminals\"].as_array_mut().context(\"缺少终端列表\")? {\n            let address = info[\"address\"].as_str().context(\"终端地址缺失\")?.to_owned();\n            terminals.insert(address, info.take());\n        }\n        Ok(Self { core, terminals })\n    }\n    pub fn query(start: bool) -> Result\u003cSelf> {\n        let mut rpc = Rpc::connect(start)?;\n        let list = rpc.call(\"terminal.list\", json!({\"all\":true}))?;\n        Self::from_list(rpc.core.clone(), list)\n    }\n    /// Apply only fields belonging to this event. In a turn event, \"state\"\n    /// refers to the agent, not the terminal lifecycle.\n    pub fn apply_event(&mut self, address: &str, event: &Value) -> Result\u003c()> {\n        let data = &event[\"data\"];\n        let fields: &[&str] = match event[\"type\"].as_str() {\n            Some(\"created\") => {\n                ensure!(data[\"address\"] == address, \"事件终端不匹配\");\n                self.terminals.insert(address.to_owned(), data.clone());\n                return Ok(());\n            }\n            Some(\"removed\") => {\n                self.terminals.remove(address);\n                return Ok(());\n            }\n            Some(\"lost\" | \"restarted\") => anyhow::bail!(\"终端已重新分配，刷新快照\"),\n            Some(\"status\") => &[\"status\", \"reported\", \"status_ms\"],\n            Some(\"labels\") => &[\"labels\"],\n            Some(\"turn\") => &[\"turn\"],\n            Some(\"finished\") => &[\"reason\", \"signal\", \"exit_code\", \"finished_ms\"],\n            Some(\"foreground\") => &[],\n            _ => return Ok(()),\n        };\n        let info = self.terminals.get_mut(address).context(\"终端不在快照中\")?;\n        match event[\"type\"].as_str() {\n            Some(\"finished\") => info[\"state\"] = json!(\"finished\"),\n            Some(\"foreground\") => info[\"foreground\"] = data.clone(),\n            _ => {}\n        }"
+ },
+ "commit": {
+  "file": "src/store/events.rs",
+  "line": 214,
+  "label": "工作事务",
+  "text": "    pub fn commit_work(\n        &mut self,\n        actor: &Actor,\n        change: Change,\n        operation_id: Option\u003c&str>,\n    ) -> Result\u003cReceipt> {\n        self.project_write(None, |tx| {\n            let payload = operation_id\n                .map(|_| serde_json::to_value(&change.fact))\n                .transpose()?;\n            once(\n                tx,\n                actor,\n                operation_id,\n                &(\"change\", change.target, payload),\n                || apply_change(tx, actor, change),\n            )\n        })\n    }"
+ },
+ "confirm": {
+  "file": "src/runtime.rs",
+  "label": "确认终端绑定",
+  "line": 271,
+  "text": "fn confirm(store: &mut Store, id: Id, op: &Launch, binding: Binding) -> Result\u003c()> {\n    store.write(|db, goals| {\n        let g = goal(goals, id)?;\n        if g.binding.as_ref() == Some(&binding) {\n            return Ok(());\n        }\n        ensure!(store::release(db, id, &op.ticket)?, \"启动操作已失效\");\n        store::workspace::confirm(db, &op.ticket, (!g.done() && !g.closed).then_some(&binding))?;\n        if g.done() || g.closed {\n            return Ok(());\n        }\n        store::workspace::record_external(db, id, &binding.address, None)?;\n        store::append(\n            db,\n            &op.actor,\n            id,\n            Fact::Launch {\n                terminal: binding,\n                role_snapshot: op.role_snapshot.clone(),\n            },\n        )?;\n        Ok(())\n    })?;\n    Ok(())\n}"
+ },
+ "batch": {
+  "file": "src/store/queue.rs",
+  "label": "投递批次",
+  "line": 40,
+  "text": "    pub fn batch(&mut self, target: Id, binding: &Binding) -> Result\u003cOption\u003cBatch>> {\n        let tx = self.0.transaction()?;\n        events::synchronize(&tx)?;\n        let recipient = tx.read_goal(target)?;\n        if !recipient.running_allowed() || recipient.binding.as_ref() != Some(binding) {\n            return Ok(None);\n        }\n        let mut lines = Vec::new();\n        let mut last = 0;\n        let mut remind = false;\n        let mut resume = false;\n        {\n            let mut stmt = tx.prepare(\n                \"SELECT d.id,d.message,e.action,e.target,e.id FROM deliveries d\n                 LEFT JOIN events e ON d.event=e.id\n                 WHERE d.target=? AND d.delivered=0 ORDER BY d.id LIMIT 32\",\n            )?;\n            let mut rows = stmt.query([target])?;\n            while let Some(row) = rows.next()? {\n                last = row.get(0)?;\n                if let Some(message) = row.get::\u003c_, Option\u003cString>>(1)? {\n                    lines.push(message);\n                    continue;\n                }\n                if let Some(action) = row.get::\u003c_, Option\u003cString>>(2)? {\n                    if action == \"continue\" {\n                        resume = recipient.session.is_some() && recipient.request().is_none();\n                        continue;\n                    }\n                    remind = remind\n                        || reminder_valid(&tx, &recipient, &action, row.get(3)?, row.get(4)?)?;\n                } else {\n                    remind = true;\n                }\n            }\n        }\n        tx.commit()?;\n        Ok(Some(Batch {\n            last,\n            lines,\n            remind,\n            resume,\n        }))\n    }\n\n    pub fn delivered(&self, target: Id, last: Id) -> Result\u003c()> {\n        self.0.execute(\n            \"UPDATE deliveries SET delivered=1 WHERE target=? AND id\u003c=? AND delivered=0\",\n            (target, last),\n        )?;\n        Ok(())\n    }\n}\n\nimpl Store {"
+ },
+ "register": {
+  "file": "src/project.rs",
+  "label": "项目登记",
+  "line": 82,
+  "text": "fn register(db: &Connection, root: &Path, name: Option\u003c&str>) -> Result\u003ci64> {\n    ensure!(root.is_dir(), \"项目路径必须为目录\");\n    let name = name\n        .or_else(|| root.file_name()?.to_str())\n        .context(\"缺少项目名\")?;\n    ensure!(!name.trim().is_empty(), \"项目名为空\");\n    let root = root.to_str().context(\"项目路径无效\")?;\n    db.execute(\n        \"INSERT OR IGNORE INTO projects(name,root) VALUES(?,?)\",\n        (name, root),\n    )?;\n    Ok(db.query_row(\"SELECT id FROM projects WHERE root=?\", [root], |r| r.get(0))?)\n}"
+ },
+ "claim": {
+  "file": "src/workflow.rs",
+  "line": 21,
+  "label": "创建并认领",
+  "text": "pub fn create_goal(\n    store: &mut Store,\n    user: &Actor,\n    cwd: Option\u003c&Path>,\n    root: Fact,\n    claim: Option\u003c(String, Option\u003cString>)>,\n    operation_id: Option\u003c&str>,\n) -> Result\u003cCreation> {\n    user.authorize(\"user\", None)?;\n    let Fact::New { owner, .. } = &root else {\n        anyhow::bail!(\"需要根目标\")\n    };\n    ensure!(owner != \"user\", \"user 保留给用户\");\n    root.validate_content()?;\n    let owner = Actor {\n        name: owner.clone(),\n        ticket: None,\n        address: None,\n    };\n    let payload = operation_id\n        .map(|_| serde_json::to_value((&root, &claim)))\n        .transpose()?;\n    store.project_write(cwd, |tx| {\n        store::once(tx, user, operation_id, &(\"create\", payload), || {\n            let context = store::project_context(tx)?;\n            let receipt = store::apply_change(\n                tx,\n                user,\n                Change {\n                    target: 0,\n                    fact: root,\n                    notify: false,\n                },\n            )?;\n            let claim_event = if let Some((session, role)) = claim {\n                let fact = participation_in(pack::CatalogReader::new(tx), session, role, false)?;\n                let claimed = store::apply_change(\n                    tx,\n                    &owner,\n                    Change {\n                        target: receipt.target,\n                        fact,\n                        notify: false,\n                    },\n                )?;\n                Some(claimed.event)\n            } else {\n                None\n            };\n            Ok(Creation {\n                enroll: claim_event.is_some(),\n                receipt,\n                claim_event,\n                context,\n            })\n        })\n    })\n}"
+ },
+ "send": {
+  "file": "src/delivery.rs",
+  "label": "直属关系通信",
+  "line": 12,
+  "text": "pub fn send(\n    store: &mut Store,\n    actor: &Actor,\n    from: Option\u003cId>,\n    to: &str,\n    text: &str,\n) -> Result\u003cId> {\n    send_once(store, actor, from, to, text, None)\n}\n\npub fn send_once(\n    store: &mut Store,\n    actor: &Actor,\n    from: Option\u003cId>,\n    to: &str,\n    text: &str,\n    operation_id: Option\u003c&str>,\n) -> Result\u003cId> {\n    ensure!(!text.trim().is_empty(), \"内容不能为空\");\n    ensure!(\n        !text.chars().any(|ch| ch.is_control() && ch != '\\n'),\n        \"消息包含控制字符\"\n    );\n    let child = match to {\n        \"parent\" => None,\n        _ => Some(to.parse::\u003cId>().context(\"请指定 parent 或直属子目标编号\")?),\n    };\n    let target = store.write(|db, goals| {\n        crate::store::once(db, actor, operation_id, &(\"send\", from, to, text), || {\n            let mut sources = goals.iter().filter(|(id, source)| {\n                source.running_allowed()\n                    && source.session.is_some()\n                    && from.is_none_or(|chosen| chosen == **id)\n                    && actor.authorize(&source.owner, Some(source)).is_ok()\n                    && match child {\n                        Some(dest) => goals.get(&dest).is_some_and(|goal| goal.parent == **id),\n                        None => source.parent != 0,\n                    }\n            });\n            let (&id, source) = sources\n                .next()"
+ },
+ "copy": {
+  "file": "src/pack/edit.rs",
+  "label": "方法复制与提升",
+  "line": 21,
+  "text": "pub fn copy(\n    db: &Connection,\n    actor: Option\u003c&Actor>,\n    id: &str,\n    promote: bool,\n    expected: Option\u003cString>,\n) -> Result\u003cstd::path::PathBuf> {\n    actor.context(\"需要 --as user\")?.authorize(\"user\", None)?;\n    ensure!(\n        std::env::var_os(\"ORCH_TICKET\").is_none(),\n        \"托管进程不能修改 Pack\"\n    );\n    let lock = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;\n    let scope = crate::store::scope(db)?;\n    let root = scope.root.context(\"需要当前项目\")?;\n    let (pack, name) = id.split_once('/').context(\"需要包名/方法名\")?;\n    valid(pack)?;\n    valid(name)?;\n    let (from, to) = if promote {\n        (\"project\", \"user\")\n    } else {\n        (\"user\", \"project\")\n    };\n    let (_, _, text) = resolver::resolve(db, \"playbook\", &format!(\"{from}:{id}\"), None)?;\n    let document = compiler::parse(&format!(\"playbook/{name}\"), &text)?;\n    let destination = resolver::sources(db)?\n        .into_iter()\n        .find(|s| s.scope == to && s.name == pack);\n    if promote {\n        ensure!(\n            expected.is_none() || destination.is_some(),\n            \"目标版本已变化\"\n        );\n        for (_, target) in &document.references {\n            if target == &format!(\"playbook/{name}\") {\n                continue;\n            }\n            let (kind, item) = target.split_once('/').context(\"引用无效\")?;\n            resolver::resolve(db, kind, &format!(\"user:{pack}/{item}\"), None)\n                .with_context(|| format!(\"用户包缺少依赖 {target}\"))?;\n        }\n    }\n    let directory = if let Some(source) = destination {\n        ensure!(\n            source.enabled && source.path.canonicalize()? == source.path,\n            \"目标资源包已停用或路径异常\"\n        );\n        source.path\n    } else {\n        let base = if promote {\n            scope.home.context(\"缺少用户目录\")?\n        } else {\n            materialize(&root, \".orchestrator\")?\n        };\n        let packs = materialize(&base, \"packs\")?;\n        let dir = materialize(&packs, pack)?;\n        let manifest = dir.join(\"pack.toml\");\n        let mut file = fs::File::create_new(&manifest)?;\n        writeln!(\n            file,\n            \"[pack]\\nname = \\\"{pack}\\\"\\nversion = \\\"0.1.0\\\"\\nschema = 1\"\n        )?;\n        dir\n    };"
+ },
+ "init": {
+  "file": "src/pack/hosts.rs",
+  "label": "初始化宿主",
+  "line": 127,
+  "text": "pub fn init(db: &mut Connection, hosts: &[String], migrate: bool) -> Result\u003c()> {\n    for name in hosts {\n        ensure!(\n            crate::host::adapter(name)?.config_path().is_some(),\n            \"宿主 {name} 不支持项目初始化\"\n        );\n    }\n    let scope = crate::store::scope(db)?;\n    let root = scope.root.as_deref().context(\"缺少项目目录\")?;\n    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;\n    let mut changes = Changes::default();\n    ensure!(\n        registered(&tx)?.iter().all(|(_, saved)| saved == root),\n        \"此工作库已经关联其他项目\"\n    );\n    crate::store::verify_project_root(&tx, root)?;\n    let mut candidates = Vec::new();\n    if migrate {\n        ensure!(!hosts.is_empty(), \"迁移需要 --host 指定宿主\");\n        let path = Path::new(tx.path().context(\"缺少用户工作库\")?).canonicalize()?;\n        let mut args = scope.args(&path)?;\n        args.push(\"mcp\".into());\n        candidates.push(args);\n        let imported: Option\u003cString> = tx.query_row(\n            \"SELECT imported_from FROM projects WHERE id=?\",\n            [scope.id],\n            |r| r.get(0),\n        )?;\n        if let Some(legacy) = imported {\n            candidates.push(vec![\"--db\".into(), legacy, \"mcp\".into()]);\n        }\n    }\n    for host in hosts {\n        if migrate {\n            let config = crate::host::adapter(host)?\n                .config_path()\n                .context(\"未知宿主\")?;\n            let path = root.join(config);\n            if path.try_exists()? {\n                ensure!(\n                    path.symlink_metadata()?.is_file() && path.canonicalize()? == path,\n                    \"配置必须为项目中的普通文件\"\n                );\n                let original = fs::read_to_string(&path)?;\n                if let Some(updated) =\n                    crate::install::registration::migrate(host, &original, &candidates)?\n                {\n                    changes.config(path, updated.into_bytes(), Some(original.into_bytes()))?;\n                }\n            }\n        }\n        tx.execute(\n            \"INSERT OR IGNORE INTO project_hosts VALUES(?,?)\",\n            (host, root.to_str()),\n        )?;\n        skills(root, host)?;\n    }\n    changes.apply(&tx)?;\n    tx.commit()?;\n    changes.commit();\n    println!(\"已初始化 {}\", root.display());\n    Ok(())\n}"
+ },
+ "codex": {
+  "file": "src/host/codex.rs",
+  "label": "Codex运行配置",
+  "line": 62,
+  "text": "    fn prepare(&self, spec: &AgentSpec, layout: &Layout) -> Result\u003cLaunchPlan> {\n        let mut plan = LaunchPlan::new(spec, layout);\n        let mut mcp_args = spec.db_args.clone();\n        mcp_args.extend([\"mcp\".into(), \"--managed\".into()]);\n        // Pin managed credentials even in project mode with a user-level MCP server.\n        let entry = if let Some(port) = spec.http_port {\n            use crate::mcp::http;\n            let mut entry = toml::Table::new();\n            entry.insert(\"url\".into(), http::url(port).into());\n            entry.insert(\"bearer_token_env_var\".into(), \"ORCH_MCP_TOKEN\".into());\n            entry.insert(\n                \"http_headers_helper\".into(),\n                http::helper(&crate::project::home()?, port, true)?.into(),\n            );\n            entry\n        } else {\n            mcp_entry(&mcp_args, false)?\n        };\n        for (key, value) in &entry {\n            plan.args\n                .extend([\"-c\".into(), format!(\"mcp_servers.orch.{key}={value}\")]);\n        }\n        let mut config = toml::Table::new();\n        plan.files\n            .insert(\"AGENTS.md\".into(), spec.instructions.clone());\n        plan.args.push(\"--no-daemon\".into());\n        if let Some(model) = &spec.profile.model {\n            config.insert(\"model\".into(), model.clone().into());\n            plan.args.extend([\"--model\".into(), model.clone()]);\n        }\n        if let Some(effort) = &spec.profile.reasoning_effort {\n            ensure!(\n                matches!(\n                    effort.as_str(),\n                    \"none\" | \"minimal\" | \"low\" | \"medium\" | \"high\" | \"xhigh\"\n                ),\n                \"Codex 推理强度无效\"\n            );\n            config.insert(\"model_reasoning_effort\".into(), effort.clone().into());\n            plan.args\n                .extend([\"-c\".into(), format!(\"model_reasoning_effort=\\\"{effort}\\\"\")]);\n        }\n        if let Some(access) = &spec.profile.access {\n            plan.args.extend([\"--sandbox\".into(), access.clone()]);\n        }\n        let mut servers = toml::Table::new();\n        servers.insert(\"orch\".into(), entry.into());\n        config.insert(\"mcp_servers\".into(), servers.into());\n        let text = toml::to_string(&config)?;\n        plan.files.insert(\".codex/config.toml\".into(), text);\n        plan.add_skills(\".agents\", spec);\n        if spec.profile.mode == Mode::Workspace {\n            plan.args\n                .extend([\"--cd\".into(), layout.run.display().to_string()]);\n            if spec.profile.access.as_deref() == Some(\"workspace-write\") {\n                plan.args\n                    .extend([\"--add-dir\".into(), layout.project.display().to_string()]);\n            }\n            plan.args.push(format!(\n                \"{}\\n请先读取当前目录 AGENTS.md，项目位于 {}\",\n                spec.task,\n                layout.project.display()\n            ));\n        } else {\n            plan.args.push(spec.project_prompt());"
+ },
+ "claude": {
+  "file": "src/host/claude.rs",
+  "label": "Claude运行配置",
+  "line": 23,
+  "text": "    fn prepare(&self, spec: &AgentSpec, layout: &Layout) -> Result\u003cLaunchPlan> {\n        let mut plan = LaunchPlan::new(spec, layout);\n        let mut mcp_args = spec.db_args.clone();\n        mcp_args.extend([\"mcp\".into(), \"--managed\".into()]);\n        let mut settings = json!({});\n        if let Some(model) = &spec.profile.model {\n            settings[\"model\"] = json!(model);\n            plan.args.extend([\"--model\".into(), model.clone()]);\n        }\n        if let Some(effort) = &spec.profile.reasoning_effort {\n            ensure!(\n                matches!(effort.as_str(), \"low\" | \"medium\" | \"high\" | \"xhigh\" | \"max\"),\n                \"Claude 推理强度无效\"\n            );\n            plan.args.extend([\"--effort\".into(), effort.clone()]);\n        }\n        plan.files\n            .insert(\"CLAUDE.md\".into(), spec.instructions.clone());\n        plan.files.insert(\n            \".claude/settings.json\".into(),\n            serde_json::to_string_pretty(&settings)?,\n        );\n        let mcp = if let Some(port) = spec.http_port {\n            json!({\"mcpServers\":{\"orch\":{\n                \"type\":\"http\",\"url\":crate::mcp::http::url(port),\n                \"headers\":{\"Authorization\":\"Bearer ${ORCH_MCP_TOKEN}\"}\n            }}})\n            .to_string()\n        } else {\n            json!({\"mcpServers\":{\"orch\":{\"command\":env::current_exe()?,\"args\":mcp_args}}})\n                .to_string()\n        };\n        plan.files.insert(\".mcp.json\".into(), mcp);\n        plan.args.push(format!(\n            \"--mcp-config={}\",\n            layout.run.join(\".mcp.json\").display()\n        ));\n        plan.add_skills(\".claude\", spec);\n        if spec.profile.mode == Mode::Workspace {\n            plan.args.push(spec.task.clone());\n            plan.args\n                .extend([\"--add-dir\".into(), layout.project.display().to_string()]);\n        } else if spec.initialized {\n            plan.args.extend([\n                \"--append-system-prompt-file\".into(),\n                layout.run.join(\"CLAUDE.md\").display().to_string(),\n                spec.task.clone(),\n            ]);\n        } else {\n            plan.args.push(spec.project_prompt());\n        }\n        Ok(plan)\n    }\n}"
+ },
+ "import": {
+  "file": "src/store/scoped.rs",
+  "label": "导入旧库",
+  "line": 204,
+  "text": "pub fn import(db: &Connection, id: i64, path: &Path) -> Result\u003c()> {\n    ensure!(path.is_file(), \"旧工作库不存在\");\n    let source = path.canonicalize()?;\n    db.execute(\n        \"ATTACH DATABASE ? AS legacy\",\n        [source.to_str().context(\"路径编码无效\")?],\n    )?;\n    ensure!(\n        !db.query_row(\n            \"SELECT EXISTS(SELECT 1 FROM legacy.sqlite_schema WHERE name='projects')\",\n            [],\n            |r| r.get::\u003c_, bool>(0)\n        )?,\n        \"只支持单项目旧库\"\n    );\n    ensure!(\n        db.query_row(\"PRAGMA legacy.quick_check\", [], |r| r.get::\u003c_, String>(0))? == \"ok\",\n        \"旧库完整性检查失败\"\n    );\n    let has_events: bool = db.query_row(\n        \"SELECT EXISTS(SELECT 1 FROM legacy.sqlite_schema WHERE name='events' AND type='table')\",\n        [],\n        |row| row.get(0),\n    )?;\n    ensure!(has_events, \"未找到工作事件\");\n    for (name, _) in TABLES {\n        if *name == \"goal_view_v1\" {\n            continue;\n        }\n        let mut stmt = db.prepare(\"SELECT name FROM pragma_table_info(?, 'legacy')\")?;\n        let old = stmt\n            .query_map([name], |r| r.get::\u003c_, String>(0))?\n            .collect::\u003crusqlite::Result\u003cVec\u003c_>>>()?;\n        if old.is_empty() {\n            continue;\n        }\n        if *name == \"launches\" {\n            ensure!(\n                db.query_row(\"SELECT count(*) FROM legacy.launches\", [], |r| r\n                    .get::\u003c_, i64>(0))?\n                    == 0,\n                \"请先在旧库完成待确认的启动\"\n            );\n        }\n        let fields = columns(db, name)?\n            .into_iter()\n            .map(|c| c.0)\n            .filter(|c| old.contains(c))\n            .collect::\u003cVec\u003c_>>()\n            .join(\",\");\n        let sql = format!(\n            \"INSERT INTO scoped_{name}(project_id,{fields})\n             SELECT ?,{fields} FROM legacy.{name}\"\n        );\n        db.execute(&sql, [id])\n            .with_context(|| format!(\"导入 {name} 失败\"))?;\n    }\n    db.execute(\n        \"UPDATE projects SET imported_from=? WHERE id=?\",\n        (source.to_str(), id),\n    )?;\n    Ok(())\n}"
+ },
+ "migrate": {
+  "file": "src/install/registration.rs",
+  "label": "迁移旧入口",
+  "line": 148,
+  "text": "pub fn migrate(name: &str, text: &str, candidates: &[Vec\u003cString>]) -> Result\u003cOption\u003cString>> {\n    let Some(actual) = current(name, text)? else {\n        return Ok(None);\n    };\n    ensure!(installed(name)?, \"请先完成 {name} 用户级 MCP 安装\");\n    let mut matches = false;\n    for args in candidates {\n        if name == \"codex\" {\n            matches = serde_json::to_value(host::codex::mcp_entry(args, false)?)? == actual\n                || serde_json::to_value(host::codex::mcp_entry(args, true)?)? == actual;\n        } else {\n            matches = json!({\"command\":env::current_exe()?, \"args\":args}) == actual;\n        }\n        if matches {\n            break;\n        }\n    }\n    ensure!(matches, \"已有其他 orch 配置，保留项目入口\");\n    Ok(Some(update(name, text, Some(&actual), None)?))\n}"
+ },
+ "receipt": {
+  "file": "src/store/operation.rs",
+  "line": 6,
+  "label": "写入去重与回执",
+  "text": "pub(crate) fn once\u003cT: Serialize + DeserializeOwned>(\n    db: &Connection,\n    actor: &Actor,\n    id: Option\u003c&str>,\n    request: &impl Serialize,\n    apply: impl FnOnce() -> Result\u003cT>,\n) -> Result\u003cT> {\n    let Some(id) = id else { return apply() };\n    ensure!(\n        !id.trim().is_empty() && id.len() \u003c= 128 && !id.chars().any(char::is_control),\n        Fault::new(\n            \"INVALID_OPERATION_ID\",\n            \"operation_id 需要 1 到 128 字节的非空标识\"\n        )\n    );\n    ensure!(!db.is_autocommit(), \"操作回执需要写事务\");\n    let project = scope(db)?.id;\n    // A later managed run with the same owner must not inherit the old run's replies.\n    let caller = crate::pack::hash(&serde_json::to_string(&(&actor.name, &actor.ticket))?);\n    let fingerprint = crate::pack::hash(&serde_json::to_string(request)?);\n    let prior: Option\u003c(String, String)> = db\n        .query_row(\n            \"SELECT request_hash,result FROM operation_receipts\n         WHERE project_id=? AND caller=? AND operation_id=?\",\n            params![project, caller, id],\n            |row| Ok((row.get(0)?, row.get(1)?)),\n        )\n        .optional()?;\n    if let Some((hash, result)) = prior {\n        ensure!(\n            hash == fingerprint,\n            Fault::new(\n                \"OPERATION_CONFLICT\",\n                \"operation_id 已用于其他请求，请核对原请求内容\"\n            )\n        );\n        return Ok(serde_json::from_str(&result)?);\n    }\n    let result = apply()?;\n    db.execute(\n        \"INSERT INTO operation_receipts(project_id,caller,operation_id,request_hash,result)\n         VALUES(?,?,?,?,?)\",\n        params![\n            project,\n            caller,\n            id,\n            fingerprint,\n            serde_json::to_string(&result)?\n        ],\n    )?;\n    Ok(result)\n}"
+ },
+ "restore": {
+  "file": "src/mcp/session.rs",
+  "line": 258,
+  "label": "重连参与身份",
+  "text": "    fn restore_participation(&self, Parameters(args): Parameters\u003cRestore>) -> CallToolResult {\n        self.query(|store| {\n            self.user()?;\n            ensure!(self.interactive, \"需要交互会话\");\n            let actor = self.participant_for(store, args.target)?;\n            let goal = store.goal(args.target)?;\n            goal.ensure_open()?;\n            ensure!(\n                goal.session.is_some()\n                    && store.participation_id(args.target)? == Some(args.participation_id),\n                Fault::new(\n                    \"PARTICIPATION_STALE\",\n                    \"参与记录已变化，请核对目标和当前参与身份\"\n                )\n            );\n            if let Some(binding) = &goal.binding {\n                ensure!(\n                    binding.ticket.is_none() && Some(&binding.address) == self.terminal.as_ref(),\n                    Fault::new(\"PERMISSION_DENIED\", \"请从原绑定终端恢复\")\n                );\n            } else {\n                ensure!(self.terminal.is_none(), \"使用 bind_terminal 关联当前终端\");\n            }\n            self.enroll(actor, args.target);\n            self.describe(store)\n        })\n    }\n}"
+ },
+ "reader": {
+  "file": "src/mcp/session.rs",
+  "line": 100,
+  "label": "读取与操作身份",
+  "text": "    pub(super) fn reader(&self, as_user: bool) -> Result\u003cOption\u003c&Actor>> {\n        if as_user {\n            return Ok(Some(\n                self.user()\n                    .context(Fault::new(\"PERMISSION_DENIED\", \"需要用户身份\"))?,\n            ));\n        }\n        Ok(self.participant.get().or(self.actor.as_ref()))\n    }\n\n    pub(super) fn operator(&self, as_user: bool) -> Result\u003c&Actor> {\n        self.reader(as_user)?.context(\"需要操作身份\")\n    }\n\n    pub(super) fn owner(&self) -> Result\u003c&Actor> {\n        if self.interactive {\n            return self.participant.get().context(Fault::new(\n                \"PARTICIPATION_REQUIRED\",\n                \"请先通过 claim_goal 或 resume 建立参与身份\",\n            ));\n        }\n        self.actor()\n    }"
+ },
+ "neighborhood": {
+  "file": "src/store/events.rs",
+  "line": 192,
+  "label": "单目标读取范围",
+  "text": "    pub fn neighborhood(&mut self, target: Id, children: bool) -> Result\u003cGoals> {\n        let tx = self.0.transaction()?;\n        synchronize(&tx)?;\n        let mut goals = Goals::new();\n        let current = tx.read_goal(target)?;\n        if current.parent != 0 {\n            goals.insert(current.parent, tx.read_goal(current.parent)?);\n        }\n        goals.insert(target, current);\n        if children {\n            let mut stmt = tx.prepare(\n                \"SELECT target,state FROM goal_view_v1 WHERE json_extract(state,'$.parent')=?\",\n            )?;\n            let mut rows = stmt.query([target])?;\n            while let Some(row) = rows.next()? {\n                goals.insert(row.get(0)?, decode(row.get_ref(1)?.as_str()?)?);\n            }\n        }\n        tx.commit()?;\n        Ok(goals)\n    }"
+ }
+};
+
+// Each reference points to an embedded source excerpt and the repository file.
+const modules={
+ host:{name:'交互宿主',sub:'Codex / Claude Code',kind:'用户入口',icon:'chat',color:'slate',
+ desc:'用户在熟悉的宿主里描述交付结果。当前对话中的 Agent 可以认领目标、组织委托，最后向用户提交证据。',
+ details:['orchestrator 处理当前工作，orchestrator-pack 处理可长期复用的经验。','宿主通过用户级注册连接 MCP。请求头助手可按需启动服务。','用户决定根目标验收与长期规则变更，可信交互会话代办操作。'],
+ refs:'install registration create',related:'mcp pack',question:1},
+ cli:{name:'命令行 CLI',sub:'安装、诊断与干预',kind:'本地入口',icon:'terminal',color:'slate',
+ desc:'同一个 orch 可执行文件提供安装、诊断、终端接管和业务命令。本地业务命令可直接打开用户工作库。',
+ details:['install 与 doctor 管理和检查用户级接入。','--project 可选择编号、名称或根路径。未指定时读取继承的项目编号，再按当前目录向上查找。','业务命令和 MCP 共用 Rust 业务规则。status --all 按项目汇总。'],
+ refs:'cli locate dbpath',related:'goal db',question:0},
+ pack:{name:'资源包 Pack',sub:'用户定义与项目覆盖',kind:'用户级与项目级',icon:'pack',color:'violet',
+ desc:'把角色职责、工作经验和执行限制保存在可编辑文件中。用户可共享一套基础资源，各项目按需覆盖。',
+ details:['Role 定义职责，Playbook 描述可选方法，Skill 提供宿主原生能力。','Policy 指导行为，Lint 在支持的受控入口施加目录限制。','资源可来自自动发现目录或登记的外部路径。项目原生 Skill 链接由 init 和 pack sync 管理。'],
+ refs:'sources skills sandbox',related:'resolver host',question:5},
+ mcp:{name:'用户级后端',sub:'MCP · Web 追踪',kind:'用户级服务',icon:'server',color:'blue',
+ desc:'每个用户工作库运行一个 orch serve。MCP 与 Web 共用进程，分别监听本机端口，独立鉴权和限制并发。',
+ details:['MCP 默认监听 127.0.0.1:18765/mcp。orch track 复用同一后端的动态 Web 端口，按标签页选择项目并手动刷新只读快照。','交互会话用 cwd 定位项目，认领后默认使用承担者视图。重连可通过 restore_participation 核实原参与身份。','托管 Agent 携带参与凭据，服务核对目标和终端绑定，并按身份开放工具。'],
+ refs:'serve invoke routes reader restore',related:'host goal agent',question:0},
+ goal:{name:'目标与协作',sub:'Owner · 委托 · 验收',kind:'共享业务模块',icon:'tree',color:'blue',
+ desc:'项目可以包含多棵目标树。每个目标有负责人、交付描述和文本验收条件，父子关系表达谁向谁交付。',
+ details:['已认领且执行中的 Owner 可独立完成工作，或委托独立交付的子目标。','送审需提供结果与证据，并通过直属子目标检查。直属上级复查子目标，用户验收根目标。','验收与退回引用具体送审事件。用户还可暂停、继续、关闭或替代目标。'],
+ refs:'rules apply control',related:'mcp db runtime',question:1},
+ resolver:{name:'资源解析',sub:'来源、规则与快照',kind:'共享业务模块',icon:'layers',color:'violet',
+ desc:'根据项目和用户目录计算实际生效的资源。按包名、类型和资源名选择完整定义。',
+ details:['项目同名资源优先，缺失时回退用户层。user: 与 project: 可锁定来源。','选用角色和方法时保存版本、哈希与正文，后续可以核对当时依据。','用户和项目的 Lint 叠加，用户启用项固定从用户来源解析。Policy 支持排除和固定快照。'],
+ refs:'resolve context method',related:'pack goal runtime',question:5},
+ dispatch:{name:'消息调度',sub:'Dispatcher',kind:'按需后台进程',icon:'send',color:'teal',
+ desc:'同一工作库与 Herdr 实例共用一个按需调度器。SQLite 保留待投递记录，调度器寻找当前可接收的终端。',
+ details:['普通联络要求已认领的直属上下级关系。send_message 可用 operation_id 避免重复入队。','发送前复核绑定、暂停与空闲条件，发送完成后更新投递进度。','投递只确认终端输入。业务答复、送审和验收各自需要工作事件。'],
+ refs:'kick dispatch deliver',related:'db herdr',question:3},
+ db:{name:'SQLite 工作库',sub:'按项目隔离数据',kind:'用户级持久化',icon:'db',color:'teal',
+ desc:'每个 ORCH_HOME 下有一份 orchestrator.sqlite3。多个进程共享数据库文件，业务连接绑定固定的项目作用域。',
+ details:['project_id 为 0 的作用域保存用户资源。不同项目可以各自拥有 G1。','事件记录业务事实，目标投影支持重建。消息、启动预留与运行记录另表保存。','明确指定的 --db 或 ORCH_DB 只能校验当前库路径。旧单项目库仅供导入。'],
+ refs:'dbpath schema bind event receipt neighborhood',related:'goal dispatch cli',question:6},
+ runtime:{name:'运行管理',sub:'Runtime · 宿主适配',kind:'共享业务模块',icon:'play',color:'blue',
+ desc:'将职责、目标、规则和 Profile 组合成启动计划，准备项目工作区并向 Herdr 请求新终端。',
+ details:['用户与项目 defaults 逐字段合并，同名 Profile 整项替换。','先预留 Ticket 并发布运行目录，提交后再向 Herdr 请求启动。','回执丢失时按原预留查找终端，确认已有绑定或释放预留。'],
+ refs:'start recover profile',related:'space herdr db',question:2},
+ space:{name:'参与工作区',sub:'Workspace · Runs',kind:'项目级文件',icon:'folder',color:'orange',
+ desc:'一次参与有独立目录，多次启动共用 scratch，每次启动有单独的运行目录和宿主配置。',
+ details:['workspace.toml 保存目标、角色和项目等信息。SQLite 另存登记和运行记录。','默认启动目录是项目根。Workspace 模式把本次运行目录设为 cwd。','工作区清理会核对文件与链接，遇到未托管文件或修改会停止。'],
+ refs:'layout publish cwd clean',related:'agent runtime',question:4},
+ agent:{name:'托管 Agent',sub:'Worker · 参与身份',kind:'项目中的执行者',icon:'robot',color:'orange',
+ desc:'Worker 在指定终端核对启动预留和参与身份，再交给 Codex、Claude Code 或内置 Console 执行。',
+ details:['参与凭据绑定项目、目标与终端。角色内容指导工作，授权由业务规则校验。','托管模型使用共享 HTTP 或 stdio 入口，读取上下文、报告结果、处理反馈。','重新启动可沿用同一次参与的角色和临时材料。终端退出后仍需检查目标状态。'],
+ refs:'worker auth actor',related:'mcp space herdr',question:4},
+ herdr:{name:'Herdr Core',sub:'终端与运行观察',kind:'本机终端服务',icon:'screen',color:'orange',
+ desc:'Herdr 维持独立终端。orch 通过 hc connect 调用本地 RPC，获取终端快照和事件，也可以向现有终端投递输入。',
+ details:['启动请求携带项目目录、Worker 参数、空间与标签。','进程可观察终端在线、退出或未知。业务完成情况由目标验收决定。','服务和交互终端需要使用同一个 Herdr 实例，启动恢复会核对 Core 身份。'],
+ refs:'terminal observation recover',related:'agent runtime dispatch',question:2}
+};
+const reviews=[
+ {name:'谁拥有最终写入权？',area:'进程边界',icon:'db',nodes:'mcp cli db',refs:'cli serve commit',
+ fact:'CLI、HTTP MCP 和后台进程都能打开用户 SQLite。业务变更复用 Rust 代码，SQLite 事务负责协调并发写入。',
+ risk:'若未来把审计、限流或权限检查只加在 HTTP 层，本地命令和后台路径可能采用不同规则。',
+ test:'对同一目标分别用 CLI 和 MCP 同时认领，核对只有一个认领事件。再比较两个入口对过期送审请求的拒绝行为。',
+ choice:'若目标是单机多入口，关键约束应落在共享业务层。若要求每次写入都经过服务审计，需要明确离线 CLI 的行为。'},
+ {name:'验收记录能追溯到谁的决定？',area:'身份与授权',icon:'review',nodes:'host mcp goal',refs:'routes actor rules event',
+ fact:'根目标由 user 验收。可信交互会话可以代办，工作事件记录执行身份，复查还需匹配有效送审编号。',
+ risk:'只读事件中的 user 字段，难以区分用户亲自执行与 Agent 根据对话代办，也难以还原原始授权范围。',
+ test:'复查一条根目标验收记录，尝试仅凭事件找出用户原话、代办会话和批准的成果版本。记录其中缺少的依据。',
+ choice:'哪些操作需要额外记录决定人、代办人和引用依据？对日常操作保留多少信息才合适？'},
+ {name:'启动中断后，三处状态如何对齐？',area:'故障恢复',icon:'play',nodes:'runtime space herdr',refs:'start confirm recover publish',
+ fact:'启动跨越 SQLite 预留、磁盘目录和外部终端。程序在事务内准备文件并用清理守卫处理普通失败，终端回执另行确认。',
+ risk:'进程突然退出时，可能留下未登记的目录或待确认启动。recover 依赖已有预留和可访问的原 Core。',
+ test:'在隔离项目分别模拟发布后、提交后、终端已启动但回执丢失三种中断。核对预留、目录、终端数量和再次启动结果。',
+ choice:'是否需要启动时自动对账？未知来源目录如何保留以供人工核实？'},
+ {name:'终端收到输入后，消息可能重复吗？',area:'消息语义',icon:'send',nodes:'dispatch db herdr',refs:'deliver batch dispatch',
+ fact:'调度器检查接收方后发送终端输入，再在 SQLite 中更新投递进度。消息与正式工作事件分开保存。',
+ risk:'若输入已送达、数据库确认尚未成功，重试时可能重复提醒。投递状态也无法证明 Agent 已经理解内容。',
+ test:'在测试终端接收输入后、确认前中断调度器。再次唤醒队列，比较收到的次数与实际业务事件数。',
+ choice:'普通提醒可以容忍多少重复？会触发外部动作的指令是否需要消息编号及接收方确认？'},
+ {name:'独立工作区能否避免并发改写？',area:'文件边界',icon:'folder',nodes:'space agent runtime',refs:'cwd publish sandbox',
+ fact:'每次参与都有单独的 scratch 和 runs。宿主默认以同一个项目根目录作为工作目录，受控启动可应用已启用的目录限制。',
+ risk:'两个 Owner 同时修改同一个文件时，独立的运行目录仍可能对应同一份代码。各自测试通过也无法保证合并后的结果。',
+ test:'在临时项目让两个参与者分别修改同一测试文件，比较 cwd、文件实际路径与最后的整体验证结果。',
+ choice:'哪些目标可共享目录，哪些应由 Owner 串行安排或分配独立工作树？'},
+ {name:'项目规则更新后，旧任务沿用哪一版？',area:'资源版本',icon:'layers',nodes:'pack resolver agent',refs:'resolve method context skills',
+ fact:'选用的 Role 和 Playbook 会保存原文。当前上下文重新解析配置及有效规则，原生 Skill 通过链接交给宿主发现。',
+ risk:'同一次参与恢复后，历史方法、当前限制与链接指向的脚本可能来自不同时间点，影响复现和验收。',
+ test:'选用方法后修改项目覆盖、启用规则并切换 Skill 来源。对照 get_goal_resources、get_context 和工作区链接，再尝试恢复。',
+ choice:'哪些资源需要固定全文或版本？哪些限制必须立即生效？变更后如何向 Owner 展示差异？'},
+ {name:'建目标失败或重试时会留下什么？',area:'回归通过 · 事务边界',icon:'tree',nodes:'mcp db goal',refs:'autoBind create claim receipt bindingTest',
+ fact:'首次自动登记、创建、可选认领和操作回执共用一个事务。相同项目、有效身份、operation_id 和参数重试时，返回首次提交的回执。',
+ risk:'无效角色触发回滚，项目列表仍为空。两个项目各用 8 个并发调用方重试同一编号，每个项目只产生一个根目标。服务重启后仍能读到原回执。',
+ test:'用空用户目录和新项目传入缺失的角色，检查项目登记与工作事件。修正角色后重试，再用同一编号提交不同内容，核对 OPERATION_CONFLICT。',
+ choice:'旧调用方省略编号时仍按独立请求执行。哪些调用方应强制生成编号？长期保存回执的成本应如何衡量？'},
+ {name:'移动仓库后怎样延续原项目？',area:'项目身份',icon:'tree',nodes:'cli db space',refs:'register locate layout',
+ fact:'项目登记使用规范化根路径作为唯一键，目标通过项目编号隔离。工作区清单也保存项目路径。',
+ risk:'移动仓库或增加 Git worktree 后，新目录可能被登记为另一个项目，历史仍指向旧路径。',
+ test:'在隔离目录移动测试项目，比较 project list、get_session 和原工作区记录，再确认历史应当归哪个项目。',
+ choice:'项目身份应该跟随本地目录、逻辑项目还是仓库？何时应显式迁移绑定？'}
+];
+const flows=[
+ {name:'目标交付',intro:'以修复支付超时为例，跟踪根目标与直属子目标。',steps:[
+ ['host','确认目标与验收条件','用户要求修复支付超时，断网重连后也应结束等待。','get_session','先核对会话身份和项目根目录。新目录可以先浏览用户资源，首次建目标时按工作目录登记。','invoke create'],
+ ['goal','建立并认领 G1','当前 Agent 作为 Owner，负责最终交付。','start_goal','交互式 start_goal 在一个事务中完成首次登记、创建和认领。重试时复用顶层 operation_id。已有 hc 终端的会话需要分步创建和认领。','create claim'],
+ ['resolver','选用修复方法','核对项目规则，读取项目覆盖的缺陷修复方法。','use_playbook','按需选择一个或多个方法。选用时保存来源及正文，工作计划由 Owner 自行安排。','resolve method'],
+ ['goal','委托 G2 复现断网问题','子目标需要交付复现步骤与失败证据。','delegate','委托发生在已认领的执行中目标上。程序拒绝向自己或祖先委托。创建子目标后可另行启动或绑定执行者。','rules'],
+ ['agent','G2 提交，G1 复查','直属上级核对证据，可退回或验收本次送审。','submit / accept','复查必须引用当前送审编号。退回后需修改并重新送审。未通过的直属子目标会阻止 G1 送审。','rules apply'],
+ ['goal','G1 整合修复并送审','Owner 交付修复、测试报告与验证证据。','submit','状态由工作事件推进。终端退出、普通消息或测试程序结束都不会自动通过验收。','event apply'],
+ ['db','用户验收 G1','以当前送审请求为准，确认交付结果。','accept','根目标由用户决定验收。事件保留结果与证据，后续可从历史重建进度。长期经验的修改需另行决定。','actor rules event']
+ ]},
+ {name:'Agent 启动',intro:'跟踪一次托管启动，定位外部调用与事务之间的空隙。',steps:[
+ ['runtime','选择宿主与运行配置','合并用户和项目偏好，检查宿主能力。','Profile','启动时可以显式指定宿主和 Profile。恢复时会核对先前的运行配置。','profile start'],
+ ['db','预留启动身份','在写事务内核对当前绑定、角色和待确认启动。','reserve','同一目标存在待确认启动时会拒绝再次启动。预留的 Ticket 将关联到本次运行。','start'],
+ ['space','发布工作区文件','分配参与工作区和运行编号，写入清单、配置及链接。','Publication','首次参与会创建 scratch 和 runs。运行计划进入 SQLite，实际文件位于项目中。普通失败时清理守卫会尝试回滚。','publish start'],
+ ['herdr','创建独立终端','提交预留之后，向 Core 请求启动 Worker。','terminal.run','请求携带项目目录、程序、身份标签和命令参数。终端来自外部 Core，此时可能遇到回执延迟。','terminal start'],
+ ['agent','确认绑定并进入宿主','Worker 核验终端，注入参与身份和项目路径。','confirm / worker','终端可能早于启动响应运行。调用方确认绑定后，Worker 才能在匹配的运行计划下工作。','confirm worker'],
+ ['runtime','异常分支 · 回执丢失','通过预留查找原终端，避免盲目重复启动。','recover_launch','找到匹配终端就确认绑定。核实没有对应终端时释放这次预留。原 Core 不可用时需要恢复连接后再核实。','recover']
+ ]},
+ {name:'消息投递',intro:'跟踪一条直属上下级消息，从持久化到终端确认。',steps:[
+ ['goal','校验通信关系','从已认领目标向直属上级或下级发送联络消息。','send_message','多个目标都可能符合时，需指定来源。目标是否开放和接收人关系都要核对。','send'],
+ ['db','写入待投递队列','联络消息与工作通知共用投递机制。','enqueue','正式业务变更可在写入事件的同一事务中加入通知。提交成功后再唤醒调度器。','event kick'],
+ ['dispatch','按需唤醒调度器','调度器按工作库与 Core 共享，扫描跨项目积压。','dispatcher','数据库锁协调多个发起方。普通投递会等待适合接收输入的终端状态。','kick dispatch'],
+ ['herdr','复核绑定与发送条件','合并待投递内容，核对暂停、绑定及终端状态。','deliver','终端或目标变化可能导致投递延后。恢复后按当前接收方重新判断。','batch deliver'],
+ ['db','记录投递进度','终端输入完成后更新确认位置。','delivered','正式回复和工作进度需要新的业务事件。外部输入与 SQLite 确认分属两个操作。','deliver batch']
+ ]},
+ {name:'经验复用',intro:'跟踪一次项目方法定制，再决定是否推广至用户层。',steps:[
+ ['pack','发现用户资源','用户 Pack 提供跨项目复用的基础方法。','list_resources','用户目录自动发现 packs 下的清单，也可以登记外部目录。首次安装可选择 basic。','sources install'],
+ ['resolver','解析项目覆盖','按包名、资源类型和名称逐项选择。','get_context','项目只需定义要覆盖的那一项。通过显式来源可定位用户版与项目版。行为规则和目录限制各有合并策略。','resolve context'],
+ ['goal','固定工作依据','使用 Playbook 或认领角色时保存所选版本。','get_goal_resources','这些快照用于核对当时采用的原文。后续的文件变化会影响下一次资源解析。','method claim'],
+ ['pack','经用户决定后改进方法','从用户模板创建项目副本，核对内容与来源。','orchestrator-pack','用户决定长期改动范围。需要跨项目复用时，可检查依赖和目标版本后提升项目方法。','copy'],
+ ['space','同步原生 Skill','已登记宿主通过项目链接发现有效技能。','pack sync','原生 Skill 来源变化时应在受影响项目同步，并在新会话核对宿主实际加载的技能。','skills']
+ ]}
+];
+const stores=[
+ ['用户','db','业务工作库','ORCH_HOME/orchestrator.sqlite3','项目、目标、事件、消息、启动、规则、快照和写入回执','同一用户目录只有一个业务库。项目编号参与主键，临时视图和触发器约束连接的读写范围。','dbpath schema bind'],
+ ['用户','mcp','服务与锁','ORCH_HOME/http/ · serve.lock · *.lock','MCP 凭据、Web 访问路径、服务控制凭据、端口与互斥锁','默认 ORCH_HOME 为 ~/.orchestrator。SQLite 附属文件和调度锁跟随用户工作库。','serve kick'],
+ ['用户','host','宿主全局入口','~/.codex/config.toml · ~/.claude.json','共享 MCP 注册、全局指引与两个系统 Skill','默认宿主配置可由宿主环境变量改变。系统 Skill 位于用户目录，按宿主创建发现链接。','registration install'],
+ ['用户','pack','公共资源与偏好','ORCH_HOME/packs/ · config.toml','跨项目角色、方法、默认规则与模型偏好','同名 Profile 采用项目的整项定义。默认宿主与 Profile 名分别解析。','sources profile'],
+ ['项目','resolver','项目资源与配置','.orchestrator/packs/ · project.toml','当前项目差异、规则选择与启动配置','项目级配置位于 .orchestrator/project.toml。Pack 可外部登记，项目可覆盖单项。','resolve context'],
+ ['项目','pack','原生 Skill 链接','.agents/skills/ · .claude/skills/','当前项目的宿主发现目录','init --host 登记宿主并同步。链接可指向用户或项目的资源。','skills init'],
+ ['参与','space','参与工作区','.orchestrator/workspaces/…/','workspace.toml 与可跨重启复用的 scratch/','工作区按参与分配，SQLite 记录清单和状态。外部终端绑定只记录位置。','layout publish'],
+ ['运行','agent','单次启动文件','…/runs/rNN-host/','宿主指令、运行配置、原生 Skill 及 MCP 客户端配置','Codex 使用 AGENTS.md 与 .codex/config.toml，Claude 使用 CLAUDE.md、.claude/settings.json 和 .mcp.json。运行凭据通过环境注入。','codex claude worker'],
+ ['迁移','cli','旧单项目数据库','.orchestrator/work.sqlite3','仅作为历史数据的导入来源','project import 导入工作事件、历史快照与登记。旧 MCP 入口由 init --migrate-mcp 单独核对，要求用户级入口已就绪。','import migrate']
+];
+
+// Solid arrows indicate calls or execution. Dashed arrows carry data or notifications.
+const links=[
+ ['agent','mcp','M460 556V559Q460 574 445 574H19Q1 574 1 556V234Q1 216 19 216H37','托管请求',305,568],
+ ['host','mcp','M150 98V174','HTTP',178,139],
+ ['cli','goal','M460 98V174','本地调用',501,139],
+ ['pack','resolver','M770 98V174','加载',795,139,1],
+ ['mcp','goal','M260 216H347','业务请求',305,204],
+ ['resolver','goal','M660 216H573','规则',615,204,1],
+ ['goal','db','M460 255V299','事务写入',501,282,1],
+ ['goal','runtime','M540 255V264Q540 276 552 276H690Q702 276 702 288V299','启动',620,268],
+ ['db','dispatch','M350 341H263','待投递',305,329,1],
+ ['runtime','db','M660 341H573','运行记录',615,329,1],
+ ['resolver','runtime','M800 255V299','配置',826,282,1],
+ ['dispatch','herdr','M150 380V433Q150 446 163 446H683Q696 446 696 459V475','投递终端输入',427,464,1],
+ ['runtime','herdr','M790 380V475','终端启动',829,434],
+ ['herdr','agent','M660 517H573','运行',615,506],
+ ['agent','space','M350 517H263','读写',305,506,1],
+ ['runtime','space','M691 380V390Q691 403 678 403H221Q208 403 208 416V475','发布工作区',427,396,1]
+];
+const keys=Object.keys(modules);
+let page='map',selected='mcp',flow=0,step=0,review=0,storage=0,filter='全部';
+let zoom=1,panX=0,panY=0;
+const symbol=m=>'<span class="symbol '+m.color+'">'+icon(m.icon)+'</span>';
+const escapeText=text=>text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const button=(label,action,value,cls='action')=>'<button class="'+cls+'" data-'+action+'="'+value+'">'+label+'</button>';
+function sourceButton(key,index=false){
+ const s=sources[key];
+ return button(icon('file')+(index?'<strong>'+s.label+'</strong>':'')+s.file+':'+s.line+icon('code'),'source',key,'source');
+}
+function refs(list){
+ return '<section><h3>源码依据</h3>'+list.split(' ').map(k=>sourceButton(k)).join('')+'</section>';
+}
+function related(list){
+ return '<section><h3>关联模块</h3><div class="actions">'+list.split(' ').map(id=>{
+  const m=modules[id];
+  return button(icon(m.icon)+m.name,'module',id,'mini '+m.color);
+ }).join('')+'</div></section>';
+}
+function title(m,name=m.name,kind=m.kind){
+ return '<div class="title '+m.color+'">'+symbol(m)+'<div><small>'+kind+'</small><h2>'+name+'</h2></div></div>';
+}
+function heading(name,desc,extra=''){
+ return '<div class="heading"><div><h1>'+name+'</h1><p>'+desc+'</p></div>'+extra+'</div>';
+}
+function pager(label,index,count){
+ const arrow=(n,key,name)=>'<button aria-label="'+name+'" data-move="'+n+'" '+(index+n<0||index+n>=count?'disabled':'')+'>'+icon(key)+'</button>';
+ return '<div class="row">'+label+'<div class="pager">'+arrow(-1,'prev','上一项')+(index+1)+' / '+count+arrow(1,'next','下一项')+'</div></div>';
+}
+function filters(names,active,action){
+ return '<div class="filters">'+names.map((name,i)=>'<button class="chip" data-'+action+'="'+i+'" aria-pressed="'+(i===active)+'">'+name+'</button>').join('')+'</div>';
+}
+function card(id,i,mobile=false){
+ const m=modules[id];
+ const pos=mobile?'':'style="left:'+(40+i%3*310)+'px;top:'+ [20,177,302,478][Math.floor(i/3)]+'px"';
+ return '<button '+pos+' data-module="'+id+'" class="node '+m.color+'" aria-pressed="'+(id===selected)+'">'+symbol(m)+'<span><strong>'+m.name+'</strong><small>'+m.sub+'</small></span></button>';
+}
+function wires(){
+ const markers=['tip','active'].map((id,i)=>'<marker id="'+id+'" markerWidth="7" markerHeight="7" refX="5.5" refY="3" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L6 3 0 6z" fill="'+(i?'#2759df':'#8094af')+'"/></marker>').join('');
+ return '<defs>'+markers+'</defs>'+links.map(([from,to,path,text,x,y,data])=>{
+  const lit=from===selected||to===selected?' lit':'';
+  return '<path class="wire '+(data?'data':'')+lit+'" d="'+path+'"/><text class="'+lit+'" x="'+x+'" y="'+y+'" text-anchor="middle">'+text+'</text>';
+ }).join('');
+}
+function drawMap(){
+ left.innerHTML=heading('系统架构','选择模块查看职责、源码与设计问题','<div class="legend"><span><i></i>调用与执行</span><span><i class="dash"></i>数据与通知</span></div>')+
+ '<div class="viewport"><div class="graph"><div class="zone"><span>'+icon('layers')+'共享后端</span></div><svg class="links" viewBox="0 0 920 578" aria-hidden="true"></svg>'+keys.map((id,i)=>card(id,i)).join('')+'</div></div>'+
+ '<div class="mobile">'+keys.map((id,i)=>card(id,i,true)).join('')+'</div>'+
+ '<div class="footer"><div class="controls"><button data-zoom="-1" aria-label="缩小">'+icon('minus')+'</button><output></output><button data-zoom="1" aria-label="放大">'+icon('plus')+'</button><button data-zoom="0" title="适应画布" aria-label="适应画布">'+icon('fit')+'</button></div><span>拖动画布平移 · 双击空白处复位</span></div>';
+ const viewport=$('.viewport');
+ let drag;
+ viewport.onpointerdown=e=>{
+  if(e.target.closest('button')||e.button!==0)return;
+  viewport.setPointerCapture(e.pointerId);
+  viewport.classList.add('drag');
+  drag=[e.clientX-panX,e.clientY-panY];
+ };
+ viewport.onpointermove=e=>{
+  if(!drag)return;
+  panX=e.clientX-drag[0];panY=e.clientY-drag[1];transform();
+ };
+ viewport.onlostpointercapture=()=>{drag=null;viewport.classList.remove('drag')};
+ viewport.ondblclick=e=>{if(!e.target.closest('button'))scale(0)};
+ transform();
+}
+function transform(){
+ const box=$('.viewport');
+ if(!box||!box.clientWidth)return;
+ const size=Math.min((box.clientWidth-30)/920,box.clientHeight/578,1.32)*zoom;
+ panX=Math.max(-400*size,Math.min(panX,400*size));
+ panY=Math.max(-250*size,Math.min(panY,250*size));
+ $('.graph').style.transform='translate(-50%,-50%) translate('+panX+'px,'+panY+'px) scale('+size+')';
+ $('output').textContent=Math.round(zoom*100)+'%';
+}
+function scale(dir){
+ if(dir===0){panX=panY=0;zoom=1}
+ else zoom=Math.max(.6,Math.min(2.2,zoom+dir*.2));
+ transform();
+}
+function inspect(){
+ const m=modules[selected];
+ $('.links').innerHTML=wires();
+ document.querySelectorAll('.node').forEach(n=>n.setAttribute('aria-pressed',n.dataset.module===selected));
+ panel.innerHTML=pager('模块详情',keys.indexOf(selected),keys.length)+title(m)+'<p>'+m.desc+'</p>'+
+ '<section class="'+m.color+'"><h3>核心职责</h3><ul>'+m.details.map(s=>'<li>'+s+'</li>').join('')+'</ul></section>'+
+ refs(m.refs)+button('<span class="row">'+icon('bulb')+'设计审查'+icon('next')+'</span>'+reviews[m.question].name,'review',m.question,'note')+related(m.related);
+}
+function drawFlow(){
+ const f=flows[flow],current=f.steps[step];
+ left.innerHTML=heading('执行链路',f.intro)+'<div class="content">'+filters(flows.map(f=>f.name),flow,'flow')+
+ '<div class="flow">'+f.steps.map(([id,name,desc,cmd],i)=>'<button class="step" data-step="'+i+'" aria-pressed="'+(step===i)+'"><span class="num">'+(i+1)+'</span><span><b>'+name+'</b><p>'+desc+'</p></span><code>'+cmd+'</code>'+icon('next')+'</button>').join('')+'</div></div>';
+ const [id,name,desc,cmd,detail,source]=current;
+ panel.innerHTML=pager('步骤详情',step,f.steps.length)+title(modules[id],name,cmd)+'<p>'+detail+'</p>'+refs(source)+related(id)+
+ (step<f.steps.length-1?button('下一步'+icon('next'),'step',step+1,'action primary'):button('回到第一步','step',0));
+}
+const scopes=['全部',...new Set(stores.map(s=>s[0]))];
+function drawStorage(){
+ const rows=stores.filter(s=>filter==='全部'||s[0]===filter);
+ const item=stores[storage];
+ const [scope,id,name,path,info,detail,source]=item;
+ left.innerHTML=heading('存储边界','按数据的生命周期查看物理位置与管理职责。')+'<div class="content">'+filters(scopes,scopes.indexOf(filter),'filter')+
+ '<div class="table">'+rows.map(row=>{
+  const [level,key,label,location,about]=row,m=modules[key];
+  return '<button class="line '+m.color+'" data-storage="'+stores.indexOf(row)+'" aria-pressed="'+(item===row)+'">'+symbol(m)+'<span><b>'+label+'</b><code>'+location+'</code><p>'+about+'</p></span><span class="label">'+level+'</span>'+icon('next')+'</button>';
+ }).join('')+'</div></div>';
+ panel.innerHTML=pager('数据详情',rows.indexOf(item),rows.length)+title(modules[id],name,scope+'范围')+'<p>'+detail+'</p><section><h3>位置</h3><code>'+path+'</code></section>'+refs(source)+related(id);
+}
+function drawReview(){
+ const r=reviews[review];
+ left.innerHTML=heading('设计审查','标有「回归通过」的条目已通过本地测试，其余问题附有验证方法。')+'<div class="content"><div class="table">'+
+ reviews.map((item,i)=>'<button class="line orange" data-review="'+i+'" aria-pressed="'+(i===review)+'">'+symbol(item)+'<span><b>'+item.name+'</b><p>'+item.area+'</p></span>'+icon('next')+'</button>').join('')+'</div></div>';
+ panel.innerHTML=pager('审查问题',review,reviews.length)+title({...r,color:'orange'},r.name,r.area)+
+ [['现有机制',r.fact],[r.area.startsWith('回归通过')?'隔离实测':'可能的影响',r.risk],['如何验证',r.test],['需要决定',r.choice]].map(([label,body])=>'<div class="group"><h3>'+label+'</h3><p>'+body+'</p></div>').join('')+refs(r.refs)+related(r.nodes);
+}
+function render(changePage=false){
+ document.querySelectorAll('nav button').forEach(b=>{
+  if(b.dataset.tab===page)b.setAttribute('aria-current','page');
+  else b.removeAttribute('aria-current');
+ });
+ left.className=page;
+ if(page==='map'){
+  if(changePage||!$('.graph'))drawMap();
+  inspect();
+ }else if(page==='flow')drawFlow();
+ else if(page==='db')drawStorage();
+ else drawReview();
+ if(page==='map'){
+  const connections=links.filter(([from,to])=>from===selected||to===selected);
+  const lines=connections.map(([from,to,,label])=>'<li>'+modules[from].name+' → '+modules[to].name+'（'+label+'）</li>');
+  panel.querySelector('section').insertAdjacentHTML('afterend','<section class="connections"><h3>调用关系</h3><ul>'+lines.join('')+'</ul></section>');
+ }
+ panel.scrollTop=0;
+ if(changePage){left.scrollTop=0;window.scrollTo(0,0)}
+}
+function showDialog(label,content){
+ dialog.innerHTML='<div class="row"><h3>'+label+'</h3>'+button(icon('close'),'close',1,'close')+'</div>'+content;
+ $('.close').setAttribute('aria-label','关闭');
+ if(!dialog.open)dialog.showModal();
+ dialog.scrollTop=0;
+}
+function showIndex(){
+ showDialog('源码索引','<div class="content"><input type="search" placeholder="搜索模块、源码路径或函数名" aria-label="搜索源码"><p>点击查看制作页面时截取的本地源码。文件链接指向本仓库。</p><div id="results"></div></div>');
+ const field=$('input');
+ function search(){
+  const q=field.value.trim().toLowerCase();
+  const found=Object.keys(sources).filter(k=>[sources[k].file,sources[k].label,sources[k].text].join(' ').toLowerCase().includes(q));
+  $('#results').innerHTML=found.map(k=>sourceButton(k,true)).join('')||'<p>没有匹配的源码片段</p>';
+ }
+ field.oninput=search;field.focus();search();
+}
+function showCode(key){
+ const s=sources[key];
+ const lines=s.text.split('\n').map((line,i)=>'<span>'+String(i+s.line).padStart(4)+'   </span>'+escapeText(line)).join('\n');
+ showDialog(s.label+' · '+s.file+':'+s.line,'<pre>'+lines+'</pre><div class="content row">'+button(icon('prev')+'源码索引','index',1)+'<a href="../'+s.file+'" target="_blank" rel="noopener">打开本地文件 '+icon('external')+'</a></div>');
+}
+$('nav').innerHTML=Object.entries(tabs).map(([id,name])=>button(icon(id)+name,'tab',id,'')).join('');
+$('#index').insertAdjacentHTML('afterbegin',icon('code'));
+$('#index').dataset.index=1;
+dialog.onclick=e=>{if(e.target===dialog)dialog.close()};
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');
+ if(!b)return;
+ const d=b.dataset;
+ if(d.source)return showCode(d.source);
+ if(d.index)return showIndex();
+ if(d.close)return dialog.close();
+ if(d.zoom)return scale(Number(d.zoom));
+ const current=page;
+ if(d.tab)page=d.tab;
+ if(d.module){page='map';selected=d.module;if(!b.classList.contains('node'))scale(0)}
+ if(d.flow){flow=Number(d.flow);step=0}
+ if(d.step)step=Number(d.step);
+ if(d.filter){filter=scopes[Number(d.filter)];storage=stores.findIndex(s=>filter==='全部'||s[0]===filter)}
+ if(d.storage)storage=Number(d.storage);
+ if(d.review){review=Number(d.review);page='review'}
+ if(d.move){
+  const n=Number(d.move);
+  if(page==='map'){selected=keys[keys.indexOf(selected)+n];scale(0)}
+  if(page==='flow')step+=n;
+  if(page==='review')review+=n;
+  if(page==='db'){
+   const rows=stores.filter(s=>filter==='全部'||filter===s[0]);
+   storage=stores.indexOf(rows[rows.indexOf(stores[storage])+n]);
+  }
+ }
+ render(current!==page);
+ if(innerWidth<=960&&!d.tab&&!d.filter&&!d.flow)panel.scrollIntoView({block:'start'});
+ if(innerWidth>960&&(d.move||d.step))left.querySelector('.step[aria-pressed=true],.line[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+ if(e.detail===0&&!b.isConnected)panel.focus({preventScroll:true});
+});
+window.addEventListener('resize',transform);
+render(true);
+</script>
+</body>
+</html>

@@ -184,14 +184,6 @@ pub trait HostAdapter: Sync {
     fn config_path(&self) -> Option<&'static str> {
         None
     }
-    fn merge_config(
-        &self,
-        _original: &str,
-        _args: &[String],
-        _previous: Option<&[String]>,
-    ) -> Result<Option<String>> {
-        anyhow::bail!("宿主不支持 MCP 配置")
-    }
     fn builtin(&self) -> bool {
         false
     }

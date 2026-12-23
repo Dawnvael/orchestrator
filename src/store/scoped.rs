@@ -71,10 +71,25 @@ const TABLES: &[(&str, &str)] = &[
     ),
 ];
 
+pub fn binding_goal(home: &Path, project: i64, target: i64) -> Result<crate::work::Goal> {
+    // Check the indexed projection before constructing any project views.
+    // The tool also validates the binding again against its own snapshot.
+    let db = rusqlite::Connection::open_with_flags(
+        home.join("orchestrator.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let state: String = db.query_row(
+        "SELECT state FROM scoped_goal_view_v1 WHERE project_id=? AND target=?",
+        [project, target],
+        |row| row.get(0),
+    )?;
+    Ok(serde_json::from_str(&state)?)
+}
+
 pub fn setup(db: &mut Connection) -> Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    ensure!(version <= 2, "用户工作库版本过新");
-    if version == 2 {
+    ensure!(version <= 3, "用户工作库版本过新");
+    if version == 3 {
         ensure!(db.table_exists(None, "projects")?, "工作库格式无效");
         return Ok(());
     }
@@ -105,7 +120,12 @@ pub fn setup(db: &mut Connection) -> Result<()> {
       CREATE TRIGGER IF NOT EXISTS release_role AFTER DELETE ON scoped_launches BEGIN
           DELETE FROM scoped_launch_roles WHERE project_id=old.project_id AND ticket=old.ticket;
       END;
-      PRAGMA user_version=2;")?;
+      CREATE INDEX IF NOT EXISTS goal_children ON scoped_goal_view_v1(project_id,json_extract(state,'$.parent'));
+      CREATE TABLE IF NOT EXISTS operation_receipts(
+          project_id INTEGER NOT NULL, caller TEXT NOT NULL, operation_id TEXT NOT NULL,
+          request_hash TEXT NOT NULL, result TEXT NOT NULL,
+          PRIMARY KEY(project_id,caller,operation_id));
+      PRAGMA user_version=3;")?;
     tx.commit()?;
     Ok(())
 }
@@ -122,13 +142,14 @@ fn columns(db: &Connection, name: &str) -> Result<Vec<(String, bool, Option<Stri
         .collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn bind(db: &Connection, id: i64, home: &Path, root: Option<&Path>) -> Result<()> {
+pub fn bind(db: &Connection, id: i64, home: Option<&Path>, root: Option<&Path>) -> Result<()> {
     db.execute_batch("CREATE TEMP TABLE selection(id INTEGER,home TEXT,root TEXT);")?;
     db.execute(
         "INSERT INTO selection VALUES(?,?,?)",
         (
             id,
-            home.to_str().context("用户目录编码无效")?,
+            home.map(|p| p.to_str().context("用户目录编码无效"))
+                .transpose()?,
             root.and_then(Path::to_str),
         ),
     )?;

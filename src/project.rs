@@ -58,8 +58,9 @@ pub fn home() -> Result<PathBuf> {
     Ok(path)
 }
 
-fn connect(path: &Path) -> Result<Connection> {
+pub(crate) fn connect(path: &Path) -> Result<Connection> {
     fs::create_dir_all(path.parent().context("缺少用户目录")?)?;
+    ensure!(!path.is_symlink(), "用户工作库不能是符号链接");
     let mut db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
@@ -67,9 +68,9 @@ fn connect(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
-type Project = (i64, String, PathBuf);
+pub(crate) type Project = (i64, String, PathBuf);
 
-fn projects(db: &Connection) -> Result<Vec<Project>> {
+pub(crate) fn projects(db: &Connection) -> Result<Vec<Project>> {
     let mut stmt = db.prepare("SELECT id,name,root FROM projects ORDER BY id")?;
     Ok(stmt
         .query_map([], |r| {
@@ -103,13 +104,7 @@ pub fn global(command: &Command, actor: Option<&str>, explicit: Option<&Path>) -
         env::var_os("ORCH_TICKET").is_none() && actor.is_none_or(|a| a == "user"),
         "需要用户身份"
     );
-    let inherited = env::var_os("ORCH_DB").map(PathBuf::from);
-    let path = if let Some(path) = explicit.or(inherited.as_deref()) {
-        ensure!(is_shared(path)?, "项目管理需要用户级工作库");
-        path.canonicalize()?
-    } else {
-        home()?.join("orchestrator.sqlite3")
-    };
+    let path = database_path(explicit)?;
     let mut db = connect(&path)?;
     let home = path.parent().context("缺少用户目录")?.canonicalize()?;
     match command {
@@ -149,13 +144,24 @@ pub fn global(command: &Command, actor: Option<&str>, explicit: Option<&Path>) -
     Ok(true)
 }
 
-fn is_shared(path: &Path) -> Result<bool> {
-    Ok(path.is_file()
-        && Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
-            .table_exists(None, "projects")?)
+/// Old launch plans pass the database path. Treat it as an assertion only.
+pub(crate) fn database_path(explicit: Option<&Path>) -> Result<PathBuf> {
+    let path = home()?.join("orchestrator.sqlite3");
+    let inherited = env::var_os("ORCH_DB").map(PathBuf::from);
+    for requested in explicit.into_iter().chain(inherited.as_deref()) {
+        if requested == path {
+            continue;
+        }
+        let resolved = requested.canonicalize().ok().zip(path.canonicalize().ok());
+        ensure!(
+            resolved.is_some_and(|(requested, current)| requested == current),
+            "--db 和 ORCH_DB 只能指向当前用户工作库，请使用 ORCH_HOME 选择用户目录。迁移旧库请取消路径参数后执行 orch project import"
+        );
+    }
+    Ok(path)
 }
 
-fn select<'a>(entries: &'a [Project], key: &str) -> Result<&'a Project> {
+pub(crate) fn select<'a>(entries: &'a [Project], key: &str) -> Result<&'a Project> {
     if let Ok(number) = key.parse::<i64>()
         && let Some(project) = entries.iter().find(|(id, _, _)| *id == number)
     {
@@ -206,26 +212,18 @@ fn locate(
         return Ok(Some((*id, root.clone())));
     }
     let cwd = env::current_dir()?.canonicalize()?;
-    for dir in cwd.ancestors() {
-        if let Some((id, _, root)) = entries.iter().find(|(_, _, root)| root == dir) {
-            return Ok(Some((*id, root.clone())));
-        }
-        ensure!(
-            !dir.join(".orchestrator/work.sqlite3").is_file(),
-            "发现旧工作库，请先在项目根目录执行 orch project import"
-        );
-        if matches!(command, Command::Init { .. }) {
-            break;
-        }
+    if let Some(found) = enclosing(&entries, &cwd, matches!(command, Command::Init { .. }))? {
+        return Ok(Some(found));
     }
-    if allows_user_catalog(command) || (!managed && matches!(command, Command::Mcp { .. })) {
+    if allows_user_catalog(command)
+        || (!managed && matches!(command, Command::Mcp { .. } | Command::New { .. }))
+    {
         return Ok(None);
     }
     if !managed
         && matches!(
             command,
             Command::Init { .. }
-                | Command::New { .. }
                 | Command::Pack {
                     action: crate::pack::Action::Add { .. },
                     ..
@@ -235,6 +233,45 @@ fn locate(
         return Ok(Some((register(db, &cwd, None)?, cwd)));
     }
     bail!("当前目录未登记项目，请执行 orch project add . 或使用 --project")
+}
+
+fn enclosing(entries: &[Project], cwd: &Path, exact: bool) -> Result<Option<(i64, PathBuf)>> {
+    for dir in cwd.ancestors() {
+        if let Some((id, _, root)) = entries.iter().find(|(_, _, root)| root == dir) {
+            return Ok(Some((*id, root.clone())));
+        }
+        ensure!(
+            !dir.join(".orchestrator/work.sqlite3").is_file(),
+            "发现旧工作库，请先在项目根目录执行 orch project import"
+        );
+        if exact {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+pub fn open_http(home: &Path, project: Option<i64>, cwd: Option<&Path>) -> Result<Store> {
+    let db = connect(&home.join("orchestrator.sqlite3"))?;
+    let entries = projects(&db)?;
+    let located = cwd
+        .map(|dir| enclosing(&entries, dir, false))
+        .transpose()?
+        .flatten();
+    let selected = match project {
+        Some(id) => {
+            let (_, _, root) = entries.iter().find(|p| p.0 == id).context("项目不存在")?;
+            if cwd.is_some() {
+                ensure!(
+                    located.as_ref().map(|v| v.0) == Some(id),
+                    "工作目录与项目不符"
+                );
+            }
+            Some((id, root.clone()))
+        }
+        None => located,
+    };
+    scoped_store(db, home.to_owned(), selected)
 }
 
 pub fn open(
@@ -254,23 +291,8 @@ pub fn open(
                     .is_none_or(|(s, id)| s == id),
             "托管进程禁止切换项目"
         );
-        if let (Some(path), Some(original)) = (&explicit, env::var_os("ORCH_DB")) {
-            ensure!(
-                path.canonicalize()? == PathBuf::from(original).canonicalize()?,
-                "托管进程禁止切换工作库"
-            );
-        }
     }
-    let requested = explicit.or_else(|| env::var_os("ORCH_DB").map(PathBuf::from));
-    let path = if let Some(path) = requested {
-        if !is_shared(&path)? {
-            ensure!(selector.is_none() && !user, "独立工作库不支持跨项目参数");
-            return Store::open(&path);
-        }
-        path.canonicalize()?
-    } else {
-        home()?.join("orchestrator.sqlite3")
-    };
+    let path = database_path(explicit.as_deref())?;
     let db = connect(&path)?;
     let home = path.parent().context("缺少用户目录")?.canonicalize()?;
     let selected = selector.or(inherited);
@@ -279,6 +301,19 @@ pub fn open(
     } else {
         locate(&db, command, selected.as_deref(), managed)?
     };
+    let store = scoped_store(db, home, project)?;
+    if managed
+        && !matches!(
+            command,
+            Command::Worker { .. } | Command::Deliver { .. } | Command::Dispatcher { .. }
+        )
+    {
+        store.verify_ticket(&env::var("ORCH_TICKET")?)?;
+    }
+    Ok(store)
+}
+
+fn scoped_store(db: Connection, home: PathBuf, project: Option<(i64, PathBuf)>) -> Result<Store> {
     let mut scope = Scope {
         home: Some(home),
         ..Scope::default()
@@ -298,64 +333,25 @@ pub fn open(
         scope.id = id;
         scope.root = Some(root);
     }
-    let store = Store::scoped(db, &scope)?;
-    if managed
-        && !matches!(
-            command,
-            Command::Worker { .. } | Command::Deliver { .. } | Command::Dispatcher { .. }
-        )
-    {
-        store.verify_ticket()?;
-    }
-    Ok(store)
+    Store::scoped(db, &scope)
 }
 
-/// A newly opened global MCP session has a catalog but no goal namespace.
-/// Bind it once, without copying the user catalog or changing process cwd.
-pub fn bind_project(store: &mut Store, requested: Option<&Path>) -> Result<()> {
-    let scope = store.scope()?;
-    ensure!(scope.user(), "会话已有项目，不能切换");
-    let cwd = env::current_dir()?.canonicalize()?;
-    let root = match requested {
-        Some(path) => {
-            ensure!(path.is_absolute(), "请提供项目根目录的绝对路径");
-            path.canonicalize()?
-        }
-        None => cwd,
-    };
+pub(crate) fn register_session(db: &Connection, requested: &Path) -> Result<(i64, PathBuf)> {
+    ensure!(requested.is_absolute(), "请提供项目根目录的绝对路径");
+    let root = requested.canonicalize()?;
     ensure!(root.is_dir() && root.parent().is_some(), "请选择项目根目录");
-    let mut db = connect(Path::new(store.path()?))?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let entries = projects(&tx)?;
-    let mut found = None;
-    for dir in root.ancestors() {
-        if let Some((id, _, path)) = entries.iter().find(|(_, _, r)| r == dir) {
-            found = Some((*id, path.clone()));
-            break;
-        }
-        ensure!(
-            !dir.join(".orchestrator/work.sqlite3").is_file(),
-            "发现旧工作库，请执行 orch project import"
-        );
+    match enclosing(&projects(db)?, &root, false)? {
+        Some(existing) => Ok(existing),
+        None => Ok((register(db, &root, None)?, root)),
     }
-    let (id, root) = match found {
-        Some(existing) => existing,
-        None => (register(&tx, &root, None)?, root),
-    };
-    tx.commit()?;
-    *store = Store::scoped(
-        db,
-        &Scope {
-            id,
-            root: Some(root),
-            home: scope.home,
-        },
-    )?;
-    Ok(())
+}
+
+pub fn bind_project(store: &mut Store, requested: &Path) -> Result<()> {
+    ensure!(store.scope()?.user(), "会话已有项目，不能切换");
+    store.project_write(Some(requested), |_| Ok(()))
 }
 
 pub fn list(store: &Store) -> Result<serde_json::Value> {
-    ensure!(store.scope()?.home.is_some(), "独立工作库没有项目目录");
     let db =
         Connection::open_with_flags(store.path()?, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(serde_json::Value::Array(

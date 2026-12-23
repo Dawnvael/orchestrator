@@ -2,10 +2,19 @@
 
 使用 orch MCP 返回的项目、目标和事件编号。用户通过对话决定根目标及验收结果。会话权限由服务核实，角色和经验只提供工作指导。
 
+## 共享 HTTP 入口
+
+- 交互会话首次传 `get_session({"cwd":"/实际工作目录"})`。按返回的项目编号调用 `get_tree({"project":12})`、`get_goal({"project":12,"target":1})` 等。只使用当前项目的编号。
+- 尚未登记时可以先查询个人资源。确定追踪后，在 `create_goal` 或 `start_goal` 顶层提供项目根目录 `cwd`，或先 `register_project({"root":"/项目根目录"})`。首次登记后重新核对 `get_session` 和规则。
+- 受托 Agent 使用 `get_session({})`，连接凭据由宿主提供。服务重启或宿主刷新凭据后，交互会话应重新核对工作目录和承担者，必要时恢复原工作。禁止读取或输出凭据文件和认证头。
+- 旧版 stdio 入口沿用原参数，省略 `cwd` 和 `project`。
+
 ## 建立和接手
 
 - `get_session` 返回交互、固定身份、只读或托管模式。核对 `project.root` 和 `project.cwd`。已受托时直接读取 `get_goal`、`get_goal_resources` 和 `get_context`，使用现有身份。只读会话只查询。
 - 可信交互会话可以根据用户决定，调用 `create_goal` 指定 owner、title、check，再用 `claim_goal` 传入 target、session 和可选 role。普通交互会话自行负责时，也可用 `start_goal` 一次创建和认领，传入 goal 对象及 session。hc 终端内分步操作，认领时自动关联现场。
+- 核对 `principal`、`participant`、`read_as` 和 `read_scope`。认领后按承担者范围读取，用户明确要求全项目查询或代办运行操作时才在支持的工具中传 `as_user: true`。交互连接刷新时，按原项目、`target` 和 `participation_id` 调用 `restore_participation`，再核对会话。
+- 对声明 `operation_id` 的写入，在顶层传入本次操作唯一编号。同一意图重试保持编号、参数和有效身份一致。按业务错误的 `code`、`retryable` 和 `recovery_tool` 核对现场。编号冲突时先确认原操作结果。
 - 中断后用 `resume` 恢复同一承担者的手动会话。一个交互会话固定一名承担者，多目标操作显式传 target。用 `get_history` 核对历史，用 `get_runtime` 核实终端。需要绑定现有终端时用 `bind_terminal`。
 - 用 `use_playbook` 保存选用理由和快照，`update_plan` 记录方案，`stop_playbook` 停用某项方法。计划变更不能改变验收条件。
 

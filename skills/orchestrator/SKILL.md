@@ -16,7 +16,7 @@ description: 在开发交付、接手、暂停、继续、关闭或替代目标�
 
 ## 项目及授权
 
-日常工作统一使用 orch MCP。先调用 `get_session` 核对工作目录、项目、身份、目标和能力，再通过 `get_context` 查询规则。用 `list_resources` 发现方法和角色，`inspect_resources` 比较候选，`read_resource` 按需读取正文。查询失败时先说明受影响的能力；缺少 MCP 时使用 `orch doctor` 排查，恢复连接后继续。禁止通过业务 CLI 或切换身份绕过授权失败。
+日常工作统一使用 orch MCP。HTTP 交互会话先调用 `get_session`，用 `cwd` 传入本次实际工作目录的绝对路径。后续工具用 `project` 传入返回的项目编号。托管入口和旧版 stdio 使用 `get_session({})`，项目由宿主或凭据确定。核对工作目录、项目、身份、目标和能力后，通过 `get_context` 查询规则。用 `list_resources` 发现方法和角色，`inspect_resources` 比较候选，`read_resource` 按需读取正文。查询失败时先说明受影响的能力；缺少 MCP 时使用 `orch doctor` 排查，恢复连接后继续。禁止通过业务 CLI 或切换身份绕过授权失败。
 
 普通交互会话用 `get_tree`、`get_goal` 查找相关工作，有权时可用 `list_projects` 核对已登记项目。未登记时可直接使用用户资源。仅在用户决定追踪后登记，当前工作目录就是项目根时可随创建目标自动登记，否则用 `register_project` 明确传入已核实的绝对根路径。登记后重新读取规则。已绑定项目和实际工作区不符时停止写入并报告。
 

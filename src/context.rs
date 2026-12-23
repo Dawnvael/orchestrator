@@ -51,6 +51,7 @@ pub struct AgentSpec {
     pub profile: Profile,
     pub initialized: bool,
     pub db_args: Vec<String>,
+    pub http_port: Option<u16>,
     pub instructions: String,
     pub task: String,
     pub skills: BTreeMap<String, PathBuf>,
@@ -96,6 +97,7 @@ impl LaunchContext {
         Ok((
             AgentSpec {
                 db_args: self.db_args,
+                http_port: None,
                 profile,
                 initialized: self.initialized,
                 instructions,

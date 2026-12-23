@@ -11,6 +11,8 @@ mod herdr;
 #[cfg(unix)]
 #[path = "common/hosts.rs"]
 mod hosts;
+#[path = "common/http.rs"]
+mod http;
 #[path = "common/mcp.rs"]
 mod mcp;
 #[path = "common/pack.rs"]
@@ -20,11 +22,13 @@ mod projects;
 
 #[path = "common/reliability.rs"]
 mod reliability;
+#[path = "common/track.rs"]
+mod track;
 #[cfg(unix)]
 #[path = "common/workspaces.rs"]
 mod workspaces;
 
-struct Project(TempDir);
+struct Project(TempDir, TempDir);
 struct Core(Project);
 impl Drop for Core {
     fn drop(&mut self) {
@@ -34,12 +38,19 @@ impl Drop for Core {
 
 impl Project {
     fn new() -> Self {
-        Self(
+        let temp = || {
             tempfile::Builder::new()
                 .prefix("orch-")
                 .tempdir_in(std::env::current_dir().unwrap())
-                .unwrap(),
-        )
+                .unwrap()
+        };
+        let project = Self(temp(), temp());
+        project.run(&["project", "add", "."]);
+        project
+    }
+
+    fn database(&self) -> std::path::PathBuf {
+        self.1.path().join("orchestrator.sqlite3")
     }
 
     fn path(&self) -> &Path {
@@ -72,8 +83,9 @@ impl Project {
 
     fn orch(&self, args: &[&str]) -> Command {
         let mut cmd = self.command(env!("CARGO_BIN_EXE_orch"));
-        cmd.arg("--db")
-            .arg(self.path().join("work.sqlite3"))
+        cmd.env("ORCH_HOME", self.1.path())
+            .env_remove("ORCH_DB")
+            .env_remove("ORCH_PROJECT_ID")
             .args(args);
         cmd
     }

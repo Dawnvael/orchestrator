@@ -4,15 +4,6 @@ use crate::context::{ActiveLint, ProjectContext};
 use crate::pack;
 use std::path::PathBuf;
 
-pub(super) fn setup(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS project_rules(
-        kind TEXT NOT NULL, reference TEXT NOT NULL, root TEXT NOT NULL,
-        snapshot TEXT NOT NULL, PRIMARY KEY(kind,reference));",
-    )?;
-    Ok(())
-}
-
 pub(crate) fn require_inactive(db: &Connection, pack: &str) -> Result<()> {
     let active: Option<String> = db.query_row(
         "SELECT kind || ' ' || reference FROM project_rules WHERE instr(reference, ? || '/')=1 LIMIT 1",
@@ -36,71 +27,74 @@ pub(crate) fn verify_project_root(db: &Connection, root: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn project_context(db: &Connection) -> Result<ProjectContext> {
+    let mut context = ProjectContext::default();
+    let mut stmt = db.prepare(
+        "SELECT kind,reference,root,snapshot FROM project_rules ORDER BY kind,reference",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let rule: Resource = serde_json::from_str(&row.get::<_, String>(3)?)?;
+        ensure!(
+            rule.reference == row.get::<_, String>(1)? && pack::hash(&rule.content) == rule.version,
+            "规则快照损坏"
+        );
+        match row.get::<_, String>(0)?.as_str() {
+            "policy" => context.policies.push(rule),
+            "lint" => context.lints.push(ActiveLint {
+                root: PathBuf::from(row.get::<_, String>(2)?),
+                rule,
+            }),
+            _ => anyhow::bail!("未知规则类型"),
+        }
+    }
+    let scope = scope(db)?;
+    if scope.home.is_some() {
+        let layers = crate::config::Layers::load(&scope)?;
+        let defaults = pack::resolver::default_policies(db)?;
+        for id in defaults
+            .iter()
+            .filter(|id| !layers.user.policies.disabled.contains(id))
+            .chain(&layers.user.policies.enabled)
+            .filter(|id| !layers.project.policies.disabled.contains(id))
+            .chain(&layers.project.policies.enabled)
+        {
+            if context.policies.iter().any(|p| p.reference == *id) {
+                continue;
+            }
+            let policy = pack::resolve(db, "policy", id)?;
+            pack::validate_policy(id, &policy.content)?;
+            context.policies.push(policy);
+        }
+        let Some(root) = scope.root.as_ref() else {
+            return Ok(context);
+        };
+        for id in &layers.user.lints.enabled {
+            let (_, plain) = pack::resolver::split(id)?;
+            let reference = format!("user:{plain}");
+            let rule = pack::resolve(db, "lint", &reference)?;
+            context.lints.push(ActiveLint {
+                root: root.clone(),
+                rule,
+            });
+        }
+        for id in &layers.project.lints.enabled {
+            if context.lints.iter().any(|p| p.rule.reference == *id) {
+                continue;
+            }
+            let rule = pack::resolve(db, "lint", id)?;
+            context.lints.push(ActiveLint {
+                root: root.clone(),
+                rule,
+            });
+        }
+    }
+    Ok(context)
+}
+
 impl Store {
     pub fn context(&self) -> Result<ProjectContext> {
-        let mut context = ProjectContext::default();
-        let mut stmt = self.0.prepare(
-            "SELECT kind,reference,root,snapshot FROM project_rules ORDER BY kind,reference",
-        )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let rule: Resource = serde_json::from_str(&row.get::<_, String>(3)?)?;
-            ensure!(
-                rule.reference == row.get::<_, String>(1)?
-                    && pack::hash(&rule.content) == rule.version,
-                "规则快照损坏"
-            );
-            match row.get::<_, String>(0)?.as_str() {
-                "policy" => context.policies.push(rule),
-                "lint" => context.lints.push(ActiveLint {
-                    root: PathBuf::from(row.get::<_, String>(2)?),
-                    rule,
-                }),
-                _ => anyhow::bail!("未知规则类型"),
-            }
-        }
-        let scope = self.scope()?;
-        if scope.home.is_some() {
-            let layers = crate::config::Layers::load(&scope)?;
-            let defaults = pack::resolver::default_policies(&self.0)?;
-            for id in defaults
-                .iter()
-                .filter(|id| !layers.user.policies.disabled.contains(id))
-                .chain(&layers.user.policies.enabled)
-                .filter(|id| !layers.project.policies.disabled.contains(id))
-                .chain(&layers.project.policies.enabled)
-            {
-                if context.policies.iter().any(|p| p.reference == *id) {
-                    continue;
-                }
-                let policy = pack::resolve(&self.0, "policy", id)?;
-                pack::validate_policy(id, &policy.content)?;
-                context.policies.push(policy);
-            }
-            let Some(root) = scope.root.as_ref() else {
-                return Ok(context);
-            };
-            for id in &layers.user.lints.enabled {
-                let (_, plain) = pack::resolver::split(id)?;
-                let reference = format!("user:{plain}");
-                let rule = pack::resolve(&self.0, "lint", &reference)?;
-                context.lints.push(ActiveLint {
-                    root: root.clone(),
-                    rule,
-                });
-            }
-            for id in &layers.project.lints.enabled {
-                if context.lints.iter().any(|p| p.rule.reference == *id) {
-                    continue;
-                }
-                let rule = pack::resolve(&self.0, "lint", id)?;
-                context.lints.push(ActiveLint {
-                    root: root.clone(),
-                    rule,
-                });
-            }
-        }
-        Ok(context)
+        project_context(&self.0)
     }
 
     pub fn change_rule(

@@ -204,9 +204,9 @@ fn collected_only_when_finished_unmodified_and_empty() {
     );
     assert!(path.exists());
     // Simulate interruption after the preflight and removal of the last run.
-    rusqlite::Connection::open(p.path().join("work.sqlite3"))
+    rusqlite::Connection::open(p.database())
         .unwrap()
-        .execute("UPDATE workspaces SET cleaned=2 WHERE goal=1", [])
+        .execute("UPDATE scoped_workspaces SET cleaned=2 WHERE goal=1", [])
         .unwrap();
     fs::remove_dir(path.join("runs/r01-console")).unwrap();
     assert!(p.run(&gc).contains("已清理"));

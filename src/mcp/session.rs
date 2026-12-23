@@ -6,21 +6,18 @@ use crate::{herdr, project};
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Register {
-    /// Absolute workspace root. Defaults to the server working directory.
+    /// Absolute workspace root. Defaults to the verified caller directory.
     root: Option<PathBuf>,
-}
-
-#[derive(Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Bind {
-    target: Id,
-    address: String,
-    role: Option<String>,
 }
 
 impl Server {
     pub(super) fn routes_for(actor: Option<&Actor>, interactive: bool) -> ToolRouter<Self> {
-        let mut routes = Self::tool_router() + Self::session_tools();
+        let mut routes = Self::session_tools()
+            + Self::goal_tools()
+            + Self::query_tools()
+            + Self::execution_tools()
+            + Self::resource_tools()
+            + Self::collaboration_tools();
         let admin = actor.is_some_and(|a| a.authorize("user", None).is_ok());
         if admin {
             routes += Self::pack_tools();
@@ -58,6 +55,7 @@ impl Server {
             }
         }
         if !interactive {
+            routes.remove_route("restore_participation");
             routes.remove_route("start_goal");
         }
         if !interactive && admin {
@@ -80,8 +78,8 @@ impl Server {
     }
 
     pub(super) fn verify(&self, store: &Store) -> Result<()> {
-        if self.actor.as_ref().is_some_and(|a| a.ticket.is_some()) {
-            store.verify_ticket()?;
+        if let Some(ticket) = self.actor.as_ref().and_then(|a| a.ticket.as_deref()) {
+            store.verify_ticket(ticket)?;
         }
         Ok(())
     }
@@ -97,12 +95,28 @@ impl Server {
         Ok(actor)
     }
 
+    /// Interactive access defaults to the enrolled participant. A user
+    /// decision may explicitly request the trusted operator view.
+    pub(super) fn reader(&self, as_user: bool) -> Result<Option<&Actor>> {
+        if as_user {
+            return Ok(Some(
+                self.user()
+                    .context(Fault::new("PERMISSION_DENIED", "需要用户身份"))?,
+            ));
+        }
+        Ok(self.participant.get().or(self.actor.as_ref()))
+    }
+
+    pub(super) fn operator(&self, as_user: bool) -> Result<&Actor> {
+        self.reader(as_user)?.context("需要操作身份")
+    }
+
     pub(super) fn owner(&self) -> Result<&Actor> {
         if self.interactive {
-            return self
-                .participant
-                .get()
-                .context("请先通过 claim_goal 或 resume 建立参与身份");
+            return self.participant.get().context(Fault::new(
+                "PARTICIPATION_REQUIRED",
+                "请先通过 claim_goal 或 resume 建立参与身份",
+            ));
         }
         self.actor()
     }
@@ -113,13 +127,16 @@ impl Server {
         }
         let goal = store.goal(id)?;
         if let Some(actor) = self.participant.get() {
-            ensure!(actor.name == goal.owner, "会话已绑定其他承担者");
+            ensure!(
+                actor.name == goal.owner,
+                Fault::new("PARTICIPANT_MISMATCH", "会话已绑定其他承担者")
+            );
             return Ok(actor.clone());
         }
         Ok(Actor {
             name: goal.owner,
             ticket: None,
-            address: std::env::var("HC_TERMINAL_ID").ok(),
+            address: self.terminal.clone(),
         })
     }
 
@@ -160,17 +177,41 @@ impl Server {
             .or(self.actor.as_ref().filter(|_| !self.interactive));
         let target = self.default_target();
         let name = store.project_name()?;
+        let participation_id = target
+            .map(|id| store.participation_id(id))
+            .transpose()?
+            .flatten();
+        let reader = self
+            .reader(false)?
+            .map_or("local_read_only", |a| a.name.as_str());
         Ok(json!({
             "mode":mode,"actor":actor.map(|a|&a.name),"target":target,
-            "project":{"registered":!scope.user(),"standalone":scope.home.is_none(),
-                "id":(scope.id>0).then_some(scope.id),"name":name,"root":scope.root,"cwd":std::env::current_dir()?},
+            "principal":self.actor.as_ref().map(|a|&a.name),
+            "participant":actor.filter(|a|a.name!="user").map(|a|&a.name),
+            "participation_id":participation_id,
+            "read_as":reader,
+            "read_scope":if reader=="user" || self.actor.is_none() {"project"} else {"own_and_direct_reports"},
+            "can_read_as_user":admin,
+            "claim_owner":actor.filter(|a|a.name!="user").map(|a|&a.name),
+            "project":{"registered":!scope.user(),"standalone":false,
+                "id":(scope.id>0).then_some(scope.id),"name":name,"root":scope.root,"cwd":self.cwd,"terminal":self.terminal},
             "capabilities":{"register_project":admin && scope.user(),"list_projects":admin && scope.home.is_some(),
+                "start_goal":self.interactive && self.terminal.is_none(),
                 "create_goal":admin,"control_goals":admin,"manage_pack":admin,
+                "restore_participation":self.interactive && !scope.user(),
                 "claim_goal":!managed && (self.interactive || (self.actor.is_some() && !admin)) && !scope.user(),
                 "launch_agent":self.actor.is_some() && !scope.user() && herdr::executable().is_ok(),
                 "directory_protection":crate::sandbox::available()}
         }))
     }
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Restore {
+    target: Id,
+    /// 上次 get_session 返回的参与事件编号，需与目标当前的认领或恢复记录匹配。
+    participation_id: Id,
 }
 
 #[tool_router(router = session_tools)]
@@ -200,51 +241,45 @@ impl Server {
     fn register_project(&self, Parameters(args): Parameters<Register>) -> CallToolResult {
         self.with_store(|store| {
             self.user()?;
-            project::bind_project(store, args.root.as_deref())?;
+            project::bind_project(
+                store,
+                args.root
+                    .as_deref()
+                    .or(self.cwd.as_deref())
+                    .context("请提供项目根目录 root")?,
+            )?;
             self.describe(store)
         })
     }
 
-    #[tool(description = "核实启动回执丢失的目标，恢复对应终端绑定，避免重复启动。")]
-    fn recover_launch(&self, Parameters(args): Parameters<Target>) -> CallToolResult {
-        self.query(|store| {
-            let target=self.target(args.target)?;
-            let recovered=runtime::recover(store,self.actor()?,target)?;
-            Ok(json!({"target":target,"recovered":recovered.is_some(),"terminal":recovered.map(|(_,address)|address)}))
-        })
-    }
-
-    #[tool(description = "提醒已有目标的负责人查看工作记录，等待终端空闲时投递。")]
-    fn notify_agent(&self, Parameters(args): Parameters<Target>) -> CallToolResult {
-        self.query(|store| {
-            let target = self.target(args.target)?;
-            delivery::notify(store, self.actor()?, target)?;
-            Ok(json!({"target":target,"saved":true}))
-        })
-    }
-
-    #[tool(description = "经授权将本地现有终端绑定到本人目标。")]
-    fn bind_terminal(&self, Parameters(args): Parameters<Bind>) -> CallToolResult {
-        self.query(|store| {
-            let actor = self.participant_for(store, args.target)?;
-            runtime::bind(store, &actor, args.target, &args.address, args.role, None)?;
-            self.enroll(actor, args.target);
-            delivery::kick(store, args.target);
-            Ok(json!({"target":args.target,"terminal":args.address}))
-        })
-    }
-
     #[tool(
-        description = "仅按需读取有完整访问权的目标最近 50 行终端输出。",
-        annotations(read_only_hint = true, open_world_hint = false)
+        description = "可信交互会话重连后，按目标和参与事件编号恢复本次身份。沿用原有业务记录。"
     )]
-    fn read_terminal(&self, Parameters(args): Parameters<Target>) -> CallToolResult {
+    fn restore_participation(&self, Parameters(args): Parameters<Restore>) -> CallToolResult {
         self.query(|store| {
-            let target = self.target(args.target)?;
-            let view = View::load(store, self.actor.as_ref())?;
-            let goal = view.private(target)?;
-            let binding = goal.binding.as_ref().context("没有关联终端")?;
-            Ok(json!({"target":target,"text":herdr::read_screen(binding)?}))
+            self.user()?;
+            ensure!(self.interactive, "需要交互会话");
+            let actor = self.participant_for(store, args.target)?;
+            let goal = store.goal(args.target)?;
+            goal.ensure_open()?;
+            ensure!(
+                goal.session.is_some()
+                    && store.participation_id(args.target)? == Some(args.participation_id),
+                Fault::new(
+                    "PARTICIPATION_STALE",
+                    "参与记录已变化，请核对目标和当前参与身份"
+                )
+            );
+            if let Some(binding) = &goal.binding {
+                ensure!(
+                    binding.ticket.is_none() && Some(&binding.address) == self.terminal.as_ref(),
+                    Fault::new("PERMISSION_DENIED", "请从原绑定终端恢复")
+                );
+            } else {
+                ensure!(self.terminal.is_none(), "使用 bind_terminal 关联当前终端");
+            }
+            self.enroll(actor, args.target);
+            self.describe(store)
         })
     }
 }

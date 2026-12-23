@@ -1,4 +1,5 @@
 use super::*;
+use crate::fault::Fault;
 
 #[derive(Clone)]
 pub struct Actor {
@@ -9,16 +10,22 @@ pub struct Actor {
 
 impl Actor {
     pub fn authorize(&self, expected: &str, principal: Option<&Goal>) -> Result<()> {
-        ensure!(self.name == expected, "需要 {expected} 操作");
+        ensure!(
+            self.name == expected,
+            Fault::new("PERMISSION_DENIED", format!("需要 {expected} 操作"))
+        );
         let binding = principal.and_then(|g| g.binding.as_ref());
         if let Some(ticket) = &self.ticket {
             ensure!(
                 binding.and_then(|b| b.ticket.as_ref()) == Some(ticket),
-                "当前终端不持有有效参与"
+                Fault::new("PARTICIPATION_STALE", "当前终端不持有有效参与")
             );
         }
         if let (Some(address), Some(binding)) = (&self.address, binding) {
-            ensure!(address == &binding.address, "请从当前绑定终端操作");
+            ensure!(
+                address == &binding.address,
+                Fault::new("PERMISSION_DENIED", "请从当前绑定终端操作")
+            );
         }
         Ok(())
     }
@@ -41,7 +48,10 @@ fn reviewer(parent: Option<&Goal>) -> &str {
 pub fn validate_participation(g: &Goal, actor: &Actor, resume: bool) -> Result<()> {
     actor.authorize(&g.owner, Some(g))?;
     g.ensure_running()?;
-    ensure!(g.session.is_some() == resume, "请先认领或检查是否已认领");
+    ensure!(
+        g.session.is_some() == resume,
+        Fault::new("CLAIM_STATE_CONFLICT", "请先认领或检查是否已认领")
+    );
     Ok(())
 }
 
@@ -128,9 +138,15 @@ fn validate(
         Fact::Accept { request, .. } | Fact::Reject { request, .. } => {
             let parent = g.parent_goal(|id| goals.read_goal(id))?;
             let reviewer = reviewer(parent.as_ref());
-            ensure!(actor.name == reviewer, "应由 {reviewer} 复查");
+            ensure!(
+                actor.name == reviewer,
+                Fault::new("PERMISSION_DENIED", format!("应由 {reviewer} 复查"))
+            );
             actor.authorize(reviewer, parent.as_ref())?;
-            ensure!(Some(*request) == g.request(), "请求已失效");
+            ensure!(
+                Some(*request) == g.request(),
+                Fault::new("REVIEW_REQUEST_STALE", "请求已失效")
+            );
         }
         Fact::Claim(_) | Fact::Resume(_) => {
             validate_participation(g, actor, matches!(fact, Fact::Resume(_)))?;
@@ -152,7 +168,10 @@ fn validate(
                 ensure!(g.methods().any(|m| m.path == *path), "方法未选用");
             }
             if matches!(fact, Fact::Submit { .. }) {
-                ensure!(!goals.has_open_children(target)?, "仍有子目标未通过验收");
+                ensure!(
+                    !goals.has_open_children(target)?,
+                    Fault::new("OPEN_CHILDREN", "仍有子目标未通过验收")
+                );
             }
         }
     }

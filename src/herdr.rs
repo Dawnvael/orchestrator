@@ -197,7 +197,7 @@ impl Rpc {
         &mut self,
         op: &Launch,
         id: Id,
-        db_args: Vec<String>,
+        project: (&crate::project::Scope, &std::path::Path),
         program: &str,
         placement: (String, String),
         parent: Option<&str>,
@@ -209,7 +209,8 @@ impl Rpc {
                 .context("程序路径无效")?
                 .to_owned(),
         ];
-        argv.extend(db_args);
+        let (scope, db) = project;
+        argv.extend(scope.args(db)?);
         argv.extend([
             "worker".into(),
             id.to_string(),
@@ -218,7 +219,7 @@ impl Rpc {
         ]);
         let request = json!({
             "argv":argv,
-            "cwd":env::current_dir()?,
+            "cwd":scope.root.as_deref().context("缺少项目路径")?,
             "name":format!("orch-{}",&op.ticket[..16]),
             "labels":{"orch":op.ticket,"goal":id.to_string(),"herdr.space":space,"herdr.tab":tab},
             "parent":parent,
@@ -226,7 +227,7 @@ impl Rpc {
             "outlive_parent":parent.is_some(),
             "no_notify":true,
             "wait":false,
-            "env":endpoint::worker_env()?,
+            "env":endpoint::worker_env(db)?,
         });
         let info = self.call("terminal.run", request)?;
         binding(&info, &self.core, Some(op))

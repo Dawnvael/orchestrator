@@ -95,9 +95,6 @@ impl Store {
     /// Enumerate projects with pending rows, including projects created after startup.
     pub fn pending_scopes(&self) -> Result<Vec<crate::project::Scope>> {
         let scope = self.scope()?;
-        if scope.home.is_none() {
-            return Ok(vec![scope]);
-        }
         let mut stmt = self.0.prepare(
             "SELECT id,root FROM projects WHERE id IN
              (SELECT DISTINCT project_id FROM scoped_deliveries WHERE delivered=0)",
@@ -116,11 +113,7 @@ impl Store {
     pub fn open_existing(path: &Path, scope: &crate::project::Scope) -> Result<Self> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(5))?;
-        if scope.home.is_some() {
-            Self::scoped(db, scope)
-        } else {
-            Ok(Self(db))
-        }
+        Self::scoped(db, scope)
     }
 
     pub fn pending_bindings(&mut self, core: &str) -> Result<Vec<(Id, Binding)>> {

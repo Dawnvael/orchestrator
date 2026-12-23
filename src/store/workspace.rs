@@ -6,27 +6,6 @@ use crate::{
 };
 use std::path::PathBuf;
 
-pub(super) fn setup(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS external_workspaces(
-            goal INTEGER PRIMARY KEY, terminal TEXT NOT NULL, cwd TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS workspaces(
-            id INTEGER PRIMARY KEY, goal INTEGER NOT NULL, sequence INTEGER NOT NULL,
-            claim INTEGER, manifest TEXT NOT NULL, cleaned INTEGER NOT NULL DEFAULT 0,
-            UNIQUE(goal,sequence));
-        CREATE TABLE IF NOT EXISTS run_terminals(
-            ticket TEXT PRIMARY KEY,binding TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS workspace_runs(
-            workspace INTEGER NOT NULL, sequence INTEGER NOT NULL, ticket TEXT UNIQUE NOT NULL,
-            host TEXT NOT NULL, profile TEXT, config TEXT NOT NULL, prepared TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            state TEXT NOT NULL DEFAULT 'reserved', PRIMARY KEY(workspace,sequence));
-    ",
-    )?;
-    Ok(())
-}
-
 impl Store {
     pub fn launch_context(
         &self,
@@ -35,26 +14,9 @@ impl Store {
     ) -> Result<crate::context::LaunchContext> {
         let db = PathBuf::from(self.path()?).canonicalize()?;
         let configured = self.catalog().project_root(host)?;
-        let registered: Option<String> = self
-            .0
-            .query_row("SELECT root FROM project_hosts LIMIT 1", [], |r| r.get(0))
-            .optional()?;
         let rules = self.context()?;
-        let parent = db.parent().context("工作库缺少上级目录")?;
-        let default = if parent.ends_with(".orchestrator") {
-            parent.parent().context("项目目录无效")?
-        } else {
-            parent
-        };
         let scope = self.scope()?;
-        let project = scope
-            .root
-            .clone()
-            .map(|v| v.display().to_string())
-            .or(registered)
-            .map(PathBuf::from)
-            .or_else(|| rules.lints.first().map(|l| l.root.clone()))
-            .unwrap_or_else(|| default.to_owned());
+        let project = scope.root.clone().context("缺少项目根目录")?;
         ensure!(
             project.is_dir() && project.canonicalize()? == project,
             "项目根目录已变化"

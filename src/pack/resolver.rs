@@ -295,7 +295,10 @@ pub fn resolve(
         }
     }
     ensure!(!disabled, "资源包 {pack} 已停用");
-    anyhow::bail!("找不到 {kind} {id}")
+    anyhow::bail!(crate::fault::Fault::new(
+        "RESOURCE_NOT_FOUND",
+        format!("找不到 {kind} {id}")
+    ))
 }
 
 pub fn effective(db: &Connection, kind: &str) -> Result<BTreeMap<String, (SourceRecord, String)>> {

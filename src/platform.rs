@@ -39,7 +39,7 @@ pub fn lock_file(path: impl AsRef<Path>) -> std::io::Result<File> {
         .open(path)
 }
 
-pub fn open_directory(path: &Path) -> Result<()> {
+pub fn open(path: impl AsRef<std::ffi::OsStr>) -> Result<()> {
     let opener = if cfg!(windows) {
         "explorer.exe"
     } else if cfg!(target_os = "macos") {
@@ -53,7 +53,7 @@ pub fn open_directory(path: &Path) -> Result<()> {
         // Explorer may hand the request to another process and return a nonzero code.
         command.spawn()?;
     } else {
-        ensure!(command.status()?.success(), "无法打开目录");
+        ensure!(command.status()?.success(), "无法打开目录或链接");
     }
     Ok(())
 }

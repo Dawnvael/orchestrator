@@ -100,11 +100,10 @@ fn scoped_goals_and_live_overrides_with_pinned_mcp_history() {
         "claim_goal",
         json!({"target":1,"session":"main","role":"basic/dev"}),
     );
-    client.call(
-        "use_playbook",
-        json!({"target":1,"id":"basic/fix","reason":"test"}),
-    );
+    let selection = json!({"target":1,"id":"basic/fix","reason":"test","operation_id":"pick"});
+    let original = client.call("use_playbook", selection.clone());
     fs::remove_file(p.path().join(file)).unwrap();
+    assert_eq!(client.call("use_playbook", selection), original);
     assert_eq!(
         client.text("read_resource", json!({"kind":"playbook","id":"basic/fix"})),
         "Shared method"
@@ -164,14 +163,97 @@ fn single_method_promotion_and_skill_fallback() {
 }
 
 #[test]
-fn migration_retargets_only_owned_hosts_and_replays_local_events() {
+fn migration_preserves_edited_entries_and_accepts_older_codex_environment() {
+    let p = Project::new();
+    output(&mut p.global_entry(&["install", "--host", "codex", "--without-basic"]));
+    output(&mut p.global_entry(&["init", "--host", "codex"]));
+    let db = p
+        .path()
+        .join("user/orchestrator.sqlite3")
+        .canonicalize()
+        .unwrap();
+    let entry = json!({"command":env!("CARGO_BIN_EXE_orch"), "args":["--db",db,"--project","1","mcp"],
+        "env_vars":["ORCH_TICKET","ORCH_ACTOR","ORCH_TARGET","HC_TERMINAL_ID","HC_SOCKET","HC_SESSION","ORCH_PROJECT_ID","ORCH_DB"]});
+    let generated = format!(
+        "# original\n\n[mcp_servers.orch]\n{}",
+        toml::to_string(&entry).unwrap()
+    );
+    let edited = generated.replace("HC_SOCKET", "CUSTOM");
+    let path = "app/.codex/config.toml";
+    let migrate = ["init", "--host", "codex", "--migrate-mcp"];
+    p.put(path, &edited);
+    failure(&mut p.global_entry(&migrate), "已有其他");
+    assert_eq!(fs::read_to_string(p.path().join(path)).unwrap(), edited);
+    p.put(path, &generated);
+    output(&mut p.global_entry(&migrate));
+    assert_eq!(
+        fs::read_to_string(p.path().join(path)).unwrap(),
+        "# original\n"
+    );
+}
+
+#[test]
+fn database_arguments_cannot_create_or_select_another_store() {
     let p = Project::new();
     let old = ".orchestrator/work.sqlite3";
-    p.put("a/.codex/config.toml", "# custom\n");
-    p.in_dir("a", &["--db", old, "init", "--host", "codex,claude"]);
-    p.in_dir(
-        "a",
-        &["--db", old, "--as", "user", "new", "A", "legacy", "proof"],
+    failure(&mut p.scoped("a", &["--db", old, "init"]), "当前用户工作库");
+    failure(
+        p.scoped("a", &["project", "list"]).env("ORCH_DB", old),
+        "当前用户工作库",
+    );
+    assert!(!p.path().join("a/.orchestrator").exists());
+    p.in_dir("a", &["init"]);
+    let other = p.database();
+    failure(
+        p.scoped("a", &["tree"]).env("ORCH_DB", other),
+        "当前用户工作库",
+    );
+    let user = p.path().join("user/orchestrator.sqlite3");
+    p.in_dir("a", &["--db", user.to_str().unwrap(), "tree"]);
+}
+
+#[test]
+fn import_replays_legacy_events_and_explicit_migration_removes_owned_entries() {
+    let p = Project::new();
+    let old = ".orchestrator/work.sqlite3";
+    let root = p.path().join("a");
+    fs::create_dir_all(root.join(".orchestrator")).unwrap();
+    let legacy = root.join(old);
+    let db = rusqlite::Connection::open(&legacy).unwrap();
+    db.execute_batch(r#"
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE project_hosts(host TEXT PRIMARY KEY, root TEXT);
+        CREATE TABLE events(id INTEGER PRIMARY KEY, actor TEXT, action TEXT, target INTEGER, body TEXT);
+        INSERT INTO events VALUES(1,'user','new',1,'{"owner":"A","title":"legacy","check":"proof"}');
+    "#).unwrap();
+    for host in ["codex", "claude"] {
+        db.execute(
+            "INSERT INTO project_hosts VALUES(?,?)",
+            (host, root.to_str()),
+        )
+        .unwrap();
+    }
+    drop(db);
+    let before = fs::read(&legacy).unwrap();
+    let entry = json!({"command":env!("CARGO_BIN_EXE_orch"),"args":["--db",legacy,"mcp"]});
+    let mut codex = entry.clone();
+    codex["env_vars"] = json!([
+        "ORCH_TICKET",
+        "ORCH_ACTOR",
+        "ORCH_TARGET",
+        "HC_TERMINAL_ID",
+        "HC_SOCKET",
+        "ORCH_HC",
+        "HC_SESSION"
+    ]);
+    let original = format!(
+        "# custom\n\n[mcp_servers.orch]\n{}",
+        toml::to_string(&codex).unwrap()
+    );
+    p.put("a/.codex/config.toml", &original);
+    p.put(
+        "a/.mcp.json",
+        &json!({"mcpServers":{"orch":entry}}).to_string(),
     );
     failure(&mut p.scoped("a", &["tree"]), "project import");
     failure(
@@ -184,10 +266,15 @@ fn migration_retargets_only_owned_hosts_and_replays_local_events() {
     assert!(p.in_dir("", &["project", "list"]).is_empty());
     p.in_dir("a", &["project", "import"]);
     p.in_dir("a", &["init", "--host", "codex,claude"]);
-    for file in [".codex/config.toml", ".mcp.json"] {
-        let text = fs::read_to_string(p.path().join("a").join(file)).unwrap();
-        assert!(text.contains("--project") && text.contains("orchestrator.sqlite3"));
-    }
+    assert_eq!(
+        fs::read_to_string(root.join(".codex/config.toml")).unwrap(),
+        original
+    );
+    assert!(
+        !fs::read_to_string(root.join(".mcp.json"))
+            .unwrap()
+            .contains("--project")
+    );
     output(&mut p.global_entry(&["install", "--host", "codex,claude", "--without-basic"]));
     output(
         p.global_entry(&["init", "--host", "codex,claude", "--migrate-mcp"])
@@ -203,7 +290,9 @@ fn migration_retargets_only_owned_hosts_and_replays_local_events() {
     assert!(p.in_dir("a", &["show", "1"]).contains("legacy"));
     p.in_dir("a", &["--as", "user", "new", "A", "fresh", "proof"]);
     assert!(p.in_dir("a", &["show", "2"]).contains("fresh"));
-    assert!(!p.in_dir("a", &["--db", old, "tree"]).contains("fresh"));
+    failure(&mut p.scoped("a", &["--db", old, "tree"]), "当前用户工作库");
+    assert_eq!(fs::read(&legacy).unwrap(), before);
+    assert_eq!(fs::read_dir(root.join(".orchestrator")).unwrap().count(), 1);
     failure(&mut p.scoped("a", &["project", "import"]), "已导入");
 }
 
@@ -603,6 +692,42 @@ fn global_mcp_first_goal_review_and_restart() {
 }
 
 #[test]
+fn migrate_user_stdio_receipts_to_shared_http() {
+    let p = Project::new();
+    let mut old = json!({
+        "command": env!("CARGO_BIN_EXE_orch"),
+        "args": ["mcp","--interactive"],
+        "env_vars": ["ORCH_TICKET","ORCH_ACTOR","ORCH_TARGET","HC_TERMINAL_ID","HC_SOCKET",
+                     "ORCH_HC","HC_SESSION","ORCH_MANAGED","ORCH_HOME","ORCH_PROJECT_ID","ORCH_DB","ORCH_RUN"]
+    });
+    let codex = "fake-user/.codex/config.toml";
+    let claude = "fake-user/.claude.json";
+    p.put(
+        codex,
+        &format!(
+            "# original\n\n[mcp_servers.orch]\n{}",
+            toml::to_string(&old).unwrap()
+        ),
+    );
+    p.put("user/.codex-mcp.json", &old.to_string());
+    old.as_object_mut().unwrap().remove("env_vars");
+    old["type"] = "stdio".into();
+    p.put(
+        claude,
+        &json!({"setting":true,"mcpServers":{"orch":old}}).to_string(),
+    );
+    p.put("user/.claude-mcp.json", &old.to_string());
+    output(&mut p.global_entry(&["install", "--host", "codex,claude"]));
+    let text = fs::read_to_string(p.path().join(codex)).unwrap();
+    assert!(text.starts_with("# original") && text.contains("http_headers_helper"));
+    assert!(!text.contains("--interactive"));
+    let config: Value = serde_json::from_slice(&fs::read(p.path().join(claude)).unwrap()).unwrap();
+    assert_eq!(config["setting"], true);
+    assert_eq!(config["mcpServers"]["orch"]["type"], "http");
+    assert!(config["mcpServers"]["orch"]["headersHelper"].is_string());
+}
+
+#[test]
 fn user_mcp_install_repair_conflicts_and_migration() {
     let p = Project::new();
     let codex = "fake-user/.codex/config.toml";
@@ -617,14 +742,11 @@ fn user_mcp_install_repair_conflicts_and_migration() {
     let read = |path: &str| fs::read_to_string(p.path().join(path)).unwrap();
     let config = read(codex).parse::<toml::Table>().unwrap();
     assert_eq!(
-        config["mcp_servers"]["orch"]["args"][1].as_str(),
-        Some("--interactive")
+        config["mcp_servers"]["orch"]["url"].as_str(),
+        Some("http://127.0.0.1:18765/mcp")
     );
     let c: Value = serde_json::from_str(&read(claude)).unwrap();
-    assert_eq!(
-        c["mcpServers"]["orch"]["args"],
-        json!(["mcp", "--interactive"])
-    );
+    assert_eq!(c["mcpServers"]["orch"]["url"], "http://127.0.0.1:18765/mcp");
     assert_eq!(c["setting"], "keep");
     // If Codex is installed, exercise its own parser against the temporary registration.
     let codex_cli = std::process::Command::new("codex")
@@ -642,10 +764,7 @@ fn user_mcp_install_repair_conflicts_and_migration() {
             String::from_utf8_lossy(&result.stderr)
         );
         let registered: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(
-            registered["transport"]["args"],
-            json!(["mcp", "--interactive"])
-        );
+        assert_eq!(registered["transport"]["type"], "streamable_http");
     }
     let before = read(claude);
     output(&mut p.global_entry(&install));
@@ -740,12 +859,31 @@ fn interactive_pack_maintenance_shares_cli_fingerprints() {
 }
 
 #[test]
+fn first_cli_write_rolls_back_on_invalid_project_config() {
+    let p = Project::new();
+    p.put("app/.orchestrator/project.toml", "broken = [");
+    let create = ["--as", "user", "new", "A", "root", "proof"];
+    assert!(!p.scoped("app", &create).output().unwrap().status.success());
+    assert!(p.in_dir("", &["project", "list"]).is_empty());
+    p.put("app/.orchestrator/project.toml", "[defaults]");
+    assert!(p.in_dir("app", &create).contains("G1"));
+}
+
+#[test]
 fn interactive_owner_delegates_and_only_reviews_direct_reports() {
     let p = Project::new();
     let mut owner = Client::start(p.scoped("app", &["mcp", "--interactive"]));
     let start = json!({"goal":{"owner":"A","title":"root","check":"proof"},"session":"main"});
     owner.denied("start_goal",json!({"goal":{"owner":"A","title":"root","check":"proof"},"session":"main","role":"missing/role"}));
     assert_eq!(owner.call("get_tree", json!({}))["goals"], json!([]));
+    assert_eq!(
+        owner.call("list_projects", json!({}))["projects"],
+        json!([])
+    );
+    assert_eq!(
+        owner.call("get_session", json!({}))["project"]["registered"],
+        false
+    );
     let receipt = owner.call("start_goal", start);
     assert_eq!(receipt["target"], 1);
     assert_eq!(receipt["claimed"], true);

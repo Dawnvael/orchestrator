@@ -155,10 +155,7 @@ fn start(
             (Some(run.host), None, run.profile, Some(run.config))
         }
     };
-    let mut scope = store.scope()?;
-    if scope.home.is_none() {
-        scope.root = Some(store.launch_context("", None)?.project);
-    }
+    let scope = store.scope()?;
     let layers = crate::config::Layers::load(&scope)?;
     let (host, profile, config) = crate::host::Profile::resolve(layers, host, profile)?;
     if let Some(prior) = &prior {
@@ -215,7 +212,7 @@ fn start(
         );
         ensure!(
             store::pending(db, id)?.is_none(),
-            "启动待确认，请使用 recover {id}"
+            crate::fault::Fault::new("LAUNCH_PENDING", "启动待确认，请使用 recover 核对目标")
         );
         let snapshot = if let Some(snapshot) = &current.role_snapshot {
             Some(snapshot.clone())
@@ -232,7 +229,8 @@ fn start(
         let (manifest, sequence, first) =
             store::workspace::allocate(db, id, current, &op, &context.project)?;
         let layout = manifest.layout(sequence, adapter.id());
-        let (spec, rules) = context.resolve(id, current, &op, &layout, config)?;
+        let (mut spec, rules) = context.resolve(id, current, &op, &layout, config)?;
+        spec.http_port = scope.home.as_deref().and_then(crate::service::active_port);
         let plan = adapter.prepare(&spec, &layout)?;
         let run = crate::workspace::PreparedRun {
             layout,
@@ -256,7 +254,7 @@ fn start(
         .start(
             &op,
             id,
-            scope.args(&path.canonicalize()?)?,
+            (&scope, &path.canonicalize()?),
             &program,
             placement,
             parent,
@@ -376,6 +374,10 @@ pub fn worker(
     let scope = store.scope()?;
     if scope.id > 0 {
         cmd.env("ORCH_PROJECT_ID", scope.id.to_string());
+        cmd.env(
+            "ORCH_MCP_TOKEN",
+            format!("{}.{id}.{ticket}.{}", scope.id, b.address),
+        );
     }
     crate::herdr::pool::close_idle();
     crate::platform::foreground(

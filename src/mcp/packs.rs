@@ -44,6 +44,12 @@ enum Edit {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct PlaybookId {
+    id: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Playbook {
     id: String,
     action: Edit,
@@ -60,7 +66,7 @@ impl Server {
             self.user()?;
             let scope = store.scope()?;
             if user && !scope.user() {
-                let home = scope.home.context("独立工作库没有用户包作用域")?;
+                let home = scope.home.context("缺少用户工作目录")?;
                 let db = Store::open_existing(
                     std::path::Path::new(store.path()?),
                     &crate::project::Scope {
@@ -150,6 +156,14 @@ impl Server {
             catalog.sync_skills()?;
             Ok(json!({"synced":true}))
         })
+    }
+
+    #[tool(
+        description = "只读比较用户与项目方法，返回提升时需要核对的版本。",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    fn diff_playbook(&self, Parameters(args): Parameters<PlaybookId>) -> CallToolResult {
+        self.maintenance(false, |catalog| catalog.playbook_diff(&args.id))
     }
 
     #[tool(

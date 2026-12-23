@@ -14,8 +14,9 @@ pub fn executable() -> Result<std::path::PathBuf> {
     crate::platform::executable("hc")
 }
 
-pub(super) fn worker_env() -> Result<Value> {
-    let mut vars = json!({"ORCH_HC":executable()?});
+pub(super) fn worker_env(db: &std::path::Path) -> Result<Value> {
+    let mut vars =
+        json!({"ORCH_HC":executable()?, "ORCH_HOME":crate::project::home()?, "ORCH_DB":db});
     for key in ["HC_SOCKET", "HC_SESSION"] {
         if let Ok(value) = env::var(key) {
             vars[key] = Value::String(value);

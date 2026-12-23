@@ -4,8 +4,12 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 mod control;
 mod events;
+mod operation;
 pub(crate) use events::append;
 use events::load;
+pub(crate) use events::{apply_change, read_snapshot};
+pub(crate) use operation::once;
+pub(crate) use rules::project_context;
 use std::{path::Path, time::Duration};
 
 mod rules;
@@ -25,17 +29,10 @@ pub fn changed(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Resul
 }
 
 pub fn scope(db: &Connection) -> Result<crate::project::Scope> {
-    if !db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_temp_schema WHERE name='selection')",
-        [],
-        |r| r.get::<_, bool>(0),
-    )? {
-        return Ok(crate::project::Scope::default());
-    }
     Ok(db.query_row("SELECT id,home,root FROM selection", [], |r| {
         Ok(crate::project::Scope {
             id: r.get(0)?,
-            home: Some(r.get::<_, String>(1)?.into()),
+            home: r.get::<_, Option<String>>(1)?.map(Into::into),
             root: r.get::<_, Option<String>>(2)?.map(Into::into),
         })
     })?)
@@ -43,12 +40,7 @@ pub fn scope(db: &Connection) -> Result<crate::project::Scope> {
 
 impl Store {
     pub fn scoped(db: Connection, scope: &crate::project::Scope) -> Result<Self> {
-        scoped::bind(
-            &db,
-            scope.id,
-            scope.home.as_deref().context("缺少用户路径")?,
-            scope.root.as_deref(),
-        )?;
+        scoped::bind(&db, scope.id, scope.home.as_deref(), scope.root.as_deref())?;
         Ok(Self(db))
     }
 
@@ -59,7 +51,7 @@ impl Store {
         root: &Path,
         path: &Path,
     ) -> Result<()> {
-        scoped::bind(&tx, id, home, Some(root))?;
+        scoped::bind(&tx, id, Some(home), Some(root))?;
         let empty: bool = tx.query_row(
             "SELECT imported_from IS NULL AND NOT EXISTS(SELECT 1 FROM events)
              FROM projects WHERE id=?",
@@ -75,7 +67,7 @@ impl Store {
         )?;
         ensure!(!foreign_workspace, "工作区属于其他项目");
         events::synchronize(&tx)?;
-        crate::pack::hosts::migrate(tx, root, &path.canonicalize()?)
+        crate::pack::hosts::sync(tx)
     }
 
     pub fn scope(&self) -> Result<crate::project::Scope> {
@@ -94,8 +86,7 @@ impl Store {
         )?))
     }
 
-    pub fn verify_ticket(&self) -> Result<()> {
-        let ticket = std::env::var("ORCH_TICKET")?;
+    pub fn verify_ticket(&self, ticket: &str) -> Result<()> {
         let valid:bool=self.0.query_row(
             "SELECT EXISTS(SELECT 1 FROM goal_view_v1 WHERE json_extract(state,'$.binding.ticket')=?)",
             [ticket], |row|row.get(0),
@@ -116,42 +107,41 @@ impl Store {
         self.0.path().context("缺少工作库路径")
     }
 
-    pub fn open(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_secs(5))?;
-        db.execute_batch("PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS events(
-                id INTEGER PRIMARY KEY, stamp TEXT DEFAULT CURRENT_TIMESTAMP,
-                actor TEXT NOT NULL, action TEXT NOT NULL, target INTEGER NOT NULL, body TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS events_target ON events(target,id);
-            CREATE INDEX IF NOT EXISTS goal_origins ON events(target) WHERE action IN ('new','delegate');
-            CREATE TABLE IF NOT EXISTS goal_view_v1(
-                target INTEGER PRIMARY KEY, last_id INTEGER NOT NULL, state TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS view_offset ON goal_view_v1(last_id);
-            CREATE TABLE IF NOT EXISTS deliveries(
-                id INTEGER PRIMARY KEY AUTOINCREMENT, target INTEGER NOT NULL,
-                message TEXT, event INTEGER, delivered INTEGER NOT NULL DEFAULT 0);
-            CREATE INDEX IF NOT EXISTS pending_delivery ON deliveries(target,id) WHERE delivered=0;
-            CREATE TABLE IF NOT EXISTS herdr_space(
-                project INTEGER PRIMARY KEY CHECK(project=1), space TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS herdr_tabs(
-                owner TEXT PRIMARY KEY, tab TEXT UNIQUE NOT NULL);
-            CREATE TABLE IF NOT EXISTS launches(
-                target INTEGER PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, core TEXT NOT NULL,
-                host TEXT NOT NULL, role TEXT NOT NULL, actor TEXT NOT NULL);")?;
-        crate::pack::setup(&db)?;
-        rules::setup(&db)?;
-        workspace::setup(&db)?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS launch_roles(
-            ticket TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
-            CREATE TRIGGER IF NOT EXISTS release_role AFTER DELETE ON launches
-            BEGIN DELETE FROM launch_roles WHERE ticket=old.ticket; END;",
-        )?;
+    pub fn in_memory() -> Result<Self> {
+        let mut db = Connection::open_in_memory()?;
+        scoped::setup(&mut db)?;
+        // Demo and unit tests use the same project views without filesystem resources.
+        scoped::bind(&db, 1, None, None)?;
         Ok(Self(db))
+    }
+
+    /// Auto-registration is provisional until the caller's entire first write succeeds.
+    /// The user-catalog connection remains usable after any failure.
+    pub(crate) fn project_write<T>(
+        &mut self,
+        cwd: Option<&Path>,
+        write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let scope = self.scope()?;
+        let mut fresh = if scope.user() {
+            Some(crate::project::connect(Path::new(self.path()?))?)
+        } else {
+            None
+        };
+        let db = fresh.as_mut().unwrap_or(&mut self.0);
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if scope.user() {
+            let root = cwd.context("首次创建目标请指定 cwd 或先 register_project")?;
+            let (id, root) = crate::project::register_session(&tx, root)?;
+            scoped::bind(&tx, id, scope.home.as_deref(), Some(&root))?;
+        }
+        events::synchronize(&tx)?;
+        let result = write(&tx)?;
+        tx.commit()?;
+        if let Some(db) = fresh {
+            self.0 = db;
+        }
+        Ok(result)
     }
 
     pub fn write<T>(&mut self, f: impl FnOnce(&Connection, &Goals) -> Result<T>) -> Result<T> {
@@ -175,22 +165,51 @@ impl Store {
         Ok(goals)
     }
 
+    pub fn participation_id(&self, target: Id) -> Result<Option<Id>> {
+        Ok(self.0.query_row(
+            "SELECT max(id) FROM events WHERE target=? AND action IN ('claim','resume')",
+            [target],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn history(&self, id: Id) -> Result<Vec<String>> {
+        Ok(self.history_page(id, 0, None)?.0)
+    }
+
+    pub fn history_page(
+        &self,
+        id: Id,
+        after: Id,
+        limit: Option<u32>,
+    ) -> Result<(Vec<String>, Option<Id>)> {
+        ensure!(
+            after >= 0 && limit.is_none_or(|size| (1..=500).contains(&size)),
+            "after 应为非负事件编号，limit 应为 1 到 500"
+        );
+        let mut cursor = None;
         let mut stmt = self.0.prepare(
             "SELECT id,stamp,actor,action,json_remove(body,'$.terminal','$.content','$.role_snapshot.content')
-             FROM events WHERE target=? ORDER BY id",
+             FROM events WHERE target=? AND id>? ORDER BY id LIMIT ?",
         )?;
-        let lines = stmt.query_map([id], |r| {
-            Ok(format!(
+        let size = limit.map_or(-1, |n| i64::from(n) + 1);
+        let mut rows = stmt.query([id, after, size])?;
+        let mut lines = Vec::new();
+        while let Some(r) = rows.next()? {
+            if limit.is_some_and(|n| lines.len() == n as usize) {
+                return Ok((lines, cursor));
+            }
+            cursor = Some(r.get(0)?);
+            lines.push(format!(
                 "  #{} {} {} {} {}",
                 r.get::<_, Id>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?
-            ))
-        })?;
-        Ok(lines.collect::<rusqlite::Result<_>>()?)
+            ));
+        }
+        Ok((lines, None))
     }
 }
 
@@ -295,7 +314,7 @@ mod tests {
 
     #[test]
     fn old_events_and_rebuilt_state_agree() -> Result<()> {
-        let mut store = Store::open(Path::new(":memory:"))?;
+        let mut store = Store::in_memory()?;
         store.0.execute_batch(
             r#"
           INSERT INTO events(actor,action,target,body) VALUES
@@ -331,7 +350,7 @@ mod tests {
 
     #[test]
     fn failed_reservation_rolls_back_and_stale_cleanup_cannot_cancel_retry() -> Result<()> {
-        let mut store = Store::open(Path::new(":memory:"))?;
+        let mut store = Store::in_memory()?;
         let reserve_once = |db: &Connection| {
             reserve(
                 db,

@@ -3,11 +3,13 @@
 在用户指定的本机安装。先核实宿主、路径和用户授权，使用可信的本地会话。
 
 1. 用 `orch --version` 和 `orch install --help` 确认当前程序支持全局入口。需要从源码构建时，在仓库运行 `cargo build --release --locked`，核对 `target/release/orch` 可在宿主的 PATH 中找到。长期使用时选用稳定的可执行文件路径。
-2. 执行 `orch install --dry-run`。默认检查 PATH 上的 codex 和 claude，也可指定 `--host codex`、`--host claude` 或两者。说明用户级 MCP 配置、指引区块和 Skill 链接。检查 Codex 的 `~/.codex/config.toml` 和 Claude Code 的 `~/.claude.json` 是否有同名入口。用户只需要系统入口时加 `--without-basic`。在具有对应授权后，用相同选项去掉 `--dry-run` 执行。
+2. 执行 `orch install --dry-run`。默认检查 PATH 上的 codex 和 claude，也可指定 `--host codex`、`--host claude` 或两者。说明用户级 MCP 配置、指引区块和 Skill 链接。共享服务默认使用本机端口 18765。需要自定义时将 `ORCH_PORT` 用于安装和诊断，确认宿主支持 HTTP 请求头助手。检查 Codex 的 `~/.codex/config.toml` 和 Claude Code 的 `~/.claude.json` 是否有同名入口。用户只需要系统入口时加 `--without-basic`。在具有对应授权后，用相同选项去掉 `--dry-run` 执行。
 3. 使用相同宿主参数执行 `orch doctor`。路径冲突时核对原有来源。指引标记冲突或已修改的系统文件需先与用户确认保留方式。Codex 报告全局覆盖文件时核对实际加载的指引。
 4. 在新会话检查两个入口能否发现。用「这次先复现」验证日常入口，用「分析以后是否都先复现，暂时只给建议」验证维护入口。分别核对实际加载的 Skill 与 `orch context` 返回的规则。
-5. 新开会话，用 `get_session` 检查用户级 MCP 和项目定位。新项目可直接查询用户规则，首次创建目标时登记。同步包内原生 Skill 才需要 `orch init --host codex,claude`。
+5. 新开会话，宿主首次请求头调用会按需启动本机 `orch serve`。用 `get_session({"cwd":"/项目的实际绝对路径"})` 检查用户级 MCP 和项目定位。新项目可直接查询用户规则，首次创建目标时登记。同步包内原生 Skill 才需要 `orch init --host codex,claude`。
 6. 若 `doctor` 提示旧项目同名入口，核实项目与用户授权后运行 `orch init --host codex,claude --migrate-mcp`。只选择已安装的宿主。重开会话确认 `interactive` 模式。
+
+服务按用户工作库互斥。手动前台启动可运行 `orch serve`，排查端口占用或启动失败时可查看错误。stdio 调试入口共用用户工作库。遇到旧项目库时，先按[旧项目迁移](../README.md#旧项目迁移)导入数据，再迁移旧 MCP 入口。安装按登记记录迁移用户级旧入口，保留自定义配置冲突供用户决定。请求头助手由宿主执行，不要在聊天或日志中输出其结果。服务和交互终端须使用同一个 Herdr 实例。
 
 ## 平台与终端环境
 

@@ -32,7 +32,9 @@ impl GoalReader for rusqlite::Transaction<'_> {
     }
 
     fn read_goal(&self, id: Id) -> Result<Goal> {
-        find(self, id)?.with_context(|| format!("找不到目标 G{id}"))
+        find(self, id)?.with_context(|| {
+            crate::fault::Fault::new("GOAL_NOT_FOUND", format!("找不到目标 G{id}"))
+        })
     }
 
     fn has_open_children(&self, parent: Id) -> Result<bool> {
@@ -55,7 +57,7 @@ fn project(db: &Connection, id: Id, number: Id, mut goal: Goal, fact: Fact) -> R
     Ok(())
 }
 
-pub(super) fn synchronize(db: &Connection) -> Result<()> {
+fn pending_events(db: &Connection) -> Result<Vec<(Id, Id, Fact)>> {
     let mut updates = db.prepare(
         "SELECT id,target,action,body FROM events
         WHERE id > (SELECT coalesce(max(last_id),0) FROM goal_view_v1)
@@ -77,10 +79,19 @@ pub(super) fn synchronize(db: &Connection) -> Result<()> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (number, id, action, body) in pending {
-        let body: Value = serde_json::from_str(&body)?;
-        let fact = serde_json::from_value(json!({(action):body}))
-            .with_context(|| format!("无法读取事件 #{number}"))?;
+    pending
+        .into_iter()
+        .map(|(number, id, action, body)| {
+            let body: Value = serde_json::from_str(&body)?;
+            let fact = serde_json::from_value(json!({(action):body}))
+                .with_context(|| format!("无法读取事件 #{number}"))?;
+            Ok((number, id, fact))
+        })
+        .collect()
+}
+
+pub(super) fn synchronize(db: &Connection) -> Result<()> {
+    for (number, id, fact) in pending_events(db)? {
         let current = find(db, id)?.unwrap_or_default();
         project(db, id, number, current, fact)?;
     }
@@ -89,6 +100,19 @@ pub(super) fn synchronize(db: &Connection) -> Result<()> {
 
 pub(super) fn load(db: &Connection) -> Result<Goals> {
     synchronize(db)?;
+    projection(db)
+}
+
+/// Read-only clients can rebuild missing projections without writing back to the library.
+pub(crate) fn read_snapshot(db: &Connection) -> Result<Goals> {
+    let mut goals = projection(db)?;
+    for (number, id, fact) in pending_events(db)? {
+        goals.entry(id).or_default().apply(number, fact);
+    }
+    Ok(goals)
+}
+
+fn projection(db: &Connection) -> Result<Goals> {
     let mut stmt = db.prepare("SELECT target,state FROM goal_view_v1")?;
     let mut rows = stmt.query([])?;
     let mut goals = Goals::new();
@@ -163,55 +187,56 @@ impl Store {
         Ok(goal)
     }
 
-    pub fn commit_work(&mut self, actor: &Actor, change: Change) -> Result<Receipt> {
-        let tx = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    /// Resolve visibility from the target and its parent; only detail/runtime
+    /// responses also need the immediate children.
+    pub fn neighborhood(&mut self, target: Id, children: bool) -> Result<Goals> {
+        let tx = self.0.transaction()?;
         synchronize(&tx)?;
-        let receipt = apply_change(&tx, actor, change)?;
+        let mut goals = Goals::new();
+        let current = tx.read_goal(target)?;
+        if current.parent != 0 {
+            goals.insert(current.parent, tx.read_goal(current.parent)?);
+        }
+        goals.insert(target, current);
+        if children {
+            let mut stmt = tx.prepare(
+                "SELECT target,state FROM goal_view_v1 WHERE json_extract(state,'$.parent')=?",
+            )?;
+            let mut rows = stmt.query([target])?;
+            while let Some(row) = rows.next()? {
+                goals.insert(row.get(0)?, decode(row.get_ref(1)?.as_str()?)?);
+            }
+        }
         tx.commit()?;
-        Ok(receipt)
+        Ok(goals)
     }
 
-    pub fn create_and_claim(
+    pub fn commit_work(
         &mut self,
-        user: &Actor,
-        owner: &Actor,
-        root: Fact,
-        claim: Fact,
-    ) -> Result<(Receipt, Receipt)> {
-        ensure!(
-            matches!(root, Fact::New { .. }) && matches!(claim, Fact::Claim(_)),
-            "需要根目标和认领信息"
-        );
-        let tx = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        synchronize(&tx)?;
-        let created = apply_change(
-            &tx,
-            user,
-            Change {
-                target: 0,
-                fact: root,
-                notify: false,
-            },
-        )?;
-        let claimed = apply_change(
-            &tx,
-            owner,
-            Change {
-                target: created.target,
-                fact: claim,
-                notify: false,
-            },
-        )?;
-        tx.commit()?;
-        Ok((created, claimed))
+        actor: &Actor,
+        change: Change,
+        operation_id: Option<&str>,
+    ) -> Result<Receipt> {
+        self.project_write(None, |tx| {
+            let payload = operation_id
+                .map(|_| serde_json::to_value(&change.fact))
+                .transpose()?;
+            once(
+                tx,
+                actor,
+                operation_id,
+                &("change", change.target, payload),
+                || apply_change(tx, actor, change),
+            )
+        })
     }
 }
 
-fn apply_change(tx: &rusqlite::Transaction<'_>, actor: &Actor, change: Change) -> Result<Receipt> {
+pub(crate) fn apply_change(
+    tx: &rusqlite::Transaction<'_>,
+    actor: &Actor,
+    change: Change,
+) -> Result<Receipt> {
     let Decision {
         target,
         current,
@@ -237,7 +262,7 @@ mod tests {
 
     #[test]
     fn acceptance_closes_feedback_in_old_projections_and_replays() -> Result<()> {
-        let mut store = Store::open(Path::new(":memory:"))?;
+        let mut store = Store::in_memory()?;
         store.0.execute_batch(
             r#"
             INSERT INTO events(actor,action,target,body) VALUES
