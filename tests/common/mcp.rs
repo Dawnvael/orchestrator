@@ -33,6 +33,7 @@ impl Client {
             "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"orch-test","version":"1"}
         }));
         assert!(init["capabilities"]["tools"].is_object());
+        assert_dispatch_instructions(&init);
         client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         client
     }
@@ -56,6 +57,19 @@ impl Client {
         let result = self.request("tools/call", json!({"name":name,"arguments":arguments}));
         assert_ne!(result["isError"], true, "{result}");
         result["structuredContent"].clone()
+    }
+}
+
+pub(super) fn assert_dispatch_instructions(init: &Value) {
+    let instructions = init["instructions"].as_str().unwrap();
+    for term in [
+        "herdr-core",
+        "delegate",
+        "launch_agent",
+        "get_runtime",
+        "recover_launch",
+    ] {
+        assert!(instructions.contains(term), "missing {term}");
     }
 }
 
@@ -191,11 +205,21 @@ fn work_lifecycle() {
     worker.denied("create_goal", root.clone());
     user.call("create_goal", root);
     owner.call("claim_goal", json!({"target":1,"session":"main"}));
-    owner.call(
-        "delegate",
-        json!({"target":1,"owner":"B","title":"test","why":"review","check":"proof"}),
-    );
+    let args = json!({"target":1,"owner":"B","title":"test","why":"review","check":"proof","operation_id":"review-child"});
+    let receipt = owner.call("delegate", args.clone());
+    let next = &receipt["next_action"];
+    assert_eq!(next["tool"], "get_goal");
+    let check = next["arguments"].clone();
+    let child = owner.call("get_goal", check.clone());
+    assert_eq!(child["continuation"]["action"], "launch_agent");
+    assert_eq!(child["continuation"]["target"], 2);
+    assert_eq!(child["runtime"]["goals"][0]["state"], "unbound");
+    user.call("pause_goal", json!({"target":2}));
+    assert!(owner.call("get_goal", check.clone())["continuation"]["action"].is_null());
+    user.call("continue_goal", json!({"target":2}));
     worker.call("claim_goal", json!({"target":2,"session":"worker"}));
+    assert_eq!(owner.call("delegate", args), receipt);
+    assert!(owner.call("get_goal", check)["continuation"]["action"].is_null());
     worker.call("send_message", json!({"to":"parent","text":"checking"}));
     assert!(
         owner.call("get_goal", json!({"target":1}))["messages"]
@@ -276,6 +300,12 @@ fn mcp_launch_and_bound_identity() {
         json!({"target":1,"owner":"B","title":"check","check":"proof","why":"tests","slug":"verify"}),
     );
     let terminal = owner.call("launch_agent", json!({"target":2,"host":"console"}));
+    let next = &terminal["next_action"];
+    assert_eq!(next["tool"], "get_runtime");
+    let launched = owner.call("get_runtime", next["arguments"].clone());
+    assert_eq!(launched["goals"][0]["terminal"], terminal["terminal"]);
+    let detail = owner.call("get_goal", json!({"target":2,"include":["runtime"]}));
+    assert_ne!(detail["continuation"]["action"], "launch_agent");
     project.until(&["read", "2"], "G2 >");
     let runtime = owner.call("get_runtime", json!({"target":1}));
     assert_eq!(runtime["goals"][0]["state"], "unbound");

@@ -23,7 +23,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, ContentBlock},
+    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
 };
 use serde::Deserialize;
@@ -123,7 +123,16 @@ impl Server {
 }
 
 fn receipt_value(receipt: Receipt) -> Value {
-    json!({"target":receipt.target, "event":receipt.event, "action":receipt.action})
+    let mut value =
+        json!({"target":receipt.target, "event":receipt.event, "action":receipt.action});
+    if receipt.action == "delegate" {
+        // Replayed receipts can refer to a child that has since started or finished.
+        value["next_action"] = json!({
+            "tool":"get_goal", "arguments":{"target":receipt.target,"include":["runtime"]},
+            "reason":"delegate 只创建子目标。核对 continuation，需启动时用 launch_agent，target 传此子目标编号。"
+        });
+    }
+    value
 }
 
 fn failure(error: anyhow::Error) -> CallToolResult {
@@ -146,6 +155,7 @@ fn failure(error: anyhow::Error) -> CallToolResult {
         "GOAL_PAUSED" | "GOAL_ENDED" | "CLAIM_STATE_CONFLICT" => Some("get_goal"),
         "TERMINAL_ACTIVE" | "TERMINAL_CHANGED" => Some("get_runtime"),
         "LAUNCH_PENDING" => Some("recover_launch"),
+        "NO_PENDING_LAUNCH" => Some("get_goal"),
         "PROJECT_NOT_BOUND" | "PROJECT_MISMATCH" | "TARGET_REQUIRED" => Some("get_session"),
         "PARTICIPATION_REQUIRED" | "PARTICIPATION_STALE" => Some("get_session"),
         "REVIEW_REQUEST_STALE" | "OPEN_CHILDREN" => Some("get_goal"),
@@ -160,9 +170,23 @@ fn failure(error: anyhow::Error) -> CallToolResult {
     response
 }
 
-#[tool_handler(
-    router = self.routes,
-    name = "orch",
-    instructions = "先用 get_session 核对项目、身份和权限，再用 get_context 查询规则。接续工作时优先 get_goal，按需 include runtime、history、workspace、resources。多个候选用 get_tree 区分。普通交互会话仅按用户明确决定代办用户操作，认领后以 Owner 身份交付。支持 operation_id 的写入应传唯一编号，重试复用同一编号。按需比较角色和工作方法。list_resources 发现候选，inspect_resources 批量比较，read_resource 阅读正文或章节。托管会话可省略自己的 target。用 get_runtime 观察自己和直属下级的运行状态。由负责人推进目标、复查直属交付并向上级送审。"
-)]
-impl ServerHandler for Server {}
+fn server_info(entry: &str) -> ServerConfig {
+    let instructions = format!(
+        "{entry} 用 get_context 查询规则。仅按用户明确决定代办用户操作。\n{}\n\
+         继续工作用 get_goal(include=[\"runtime\"]) 核对 continuation，多个候选用 get_tree。\
+         支持 operation_id 的写入应传唯一编号，重试复用同一编号。\
+         用 list_resources、inspect_resources、read_resource 按需选择方法和角色。\
+         用 send_message 联系直属上下级，submit 送审，直属上级复查子目标，用户验收根目标。",
+        crate::context::DELEGATION
+    );
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        .with_server_info(Implementation::new("orch", env!("CARGO_PKG_VERSION")))
+        .with_instructions(instructions)
+}
+
+#[tool_handler(router = self.routes)]
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        server_info("先用 get_session({}) 核对项目、身份和权限，托管会话可省略自己的 target。")
+    }
+}

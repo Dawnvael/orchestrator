@@ -94,7 +94,13 @@ impl View {
         if pending {
             return Ok(hint("recover_launch", "先核对未确认的启动"));
         }
-        if goal.session.is_none() {
+        if goal.session.is_none() && self.binding(id).is_none() {
+            if !self.full(id) {
+                return Ok(json!({
+                    "action":"launch_agent","target":id,
+                    "reason":"直属子目标尚未启动。获准后用 list_hosts 选择已安装的宿主，传此 target 和 host 启动托管 Agent。"
+                }));
+            }
             return Ok(if can_claim {
                 hint("claim_goal", "目标待认领")
             } else {
@@ -111,7 +117,7 @@ impl View {
             match report.state {
                 State::Finished | State::Removed if binding.ticket.is_some() => {
                     return Ok(if actor.ticket.is_none() || !owner {
-                        json!({"action":"launch_agent","restart":true,"reason":"原托管终端已退出，按授权使用原配置恢复"})
+                        json!({"action":"launch_agent","target":id,"restart":true,"reason":"原托管终端已退出，按授权使用原配置恢复"})
                     } else {
                         stop("请由上级或用户恢复托管终端")
                     });

@@ -21,21 +21,26 @@ struct Notify {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Launch {
+    /// 仅用户明确要求代办时使用。Owner 启动直属下级时省略。
     #[serde(default)]
     as_user: bool,
+    /// 要启动的目标编号。启动子 Agent 时传 delegate 返回的 target，勿传父目标。
     target: Id,
-    /// 托管终端已退出时按原配置重新启动。
+    /// 确认原托管终端已退出后按原配置恢复，省略 host、profile 和 role。
     #[serde(default)]
     restart: bool,
+    /// list_hosts 中已安装的宿主，如 codex、claude。没有默认值时必须指定。
     host: Option<String>,
+    /// 可选的本地运行配置名称。
     profile: Option<String>,
+    /// 可选的角色引用，例如 basic/researcher。
     role: Option<String>,
 }
 
 #[tool_router(router = execution_tools, vis="pub(super)")]
 impl Server {
     #[tool(
-        description = "按需查看目标和直属下级的实时终端、父终端及 Agent 报告。done 只代表当前轮次结束，验收看工作状态。",
+        description = "核实 launch_agent 启动结果，查看目标及直属子 Agent 的终端、状态和宿主报告。live 表示终端在线，done 表示当前轮次结束，交付与验收看 get_goal。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_runtime(&self, Parameters(args): Parameters<Target>) -> CallToolResult {
@@ -48,7 +53,7 @@ impl Server {
     }
 
     #[tool(
-        description = "列出已注册的宿主、能力和本机安装状态。",
+        description = "为 launch_agent 选择已安装的 Agent 宿主（codex 或 claude），查看本机安装状态和能力。console 仅供人工练习。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn list_hosts(&self) -> CallToolResult {
@@ -69,7 +74,7 @@ impl Server {
     }
 
     #[tool(
-        description = "授权后启动或恢复独立的 Codex、Claude 或练习终端。",
+        description = "通过 herdr-core 启动或恢复托管 Agent。获准协作时传 delegate 返回的子目标 target 和已安装的 host。用 get_runtime 核实现场，回执不明先 recover_launch。",
         annotations(read_only_hint = false, open_world_hint = true)
     )]
     fn launch_agent(&self, Parameters(args): Parameters<Launch>) -> CallToolResult {
@@ -94,7 +99,15 @@ impl Server {
                     args.profile,
                 )?
             };
-            Ok(json!({"target":args.target,"terminal":address}))
+            let mut arguments = json!({"target":args.target});
+            if args.as_user {
+                arguments["as_user"] = json!(true);
+            }
+            Ok(json!({
+                "target":args.target,"terminal":address,
+                "next_action":{"tool":"get_runtime","arguments":arguments,
+                    "reason":"已绑定 herdr-core 终端。核对宿主报告，live 仅表示终端在线，若启动停滞请检查终端中的信任或授权提示。"}
+            }))
         })
     }
 

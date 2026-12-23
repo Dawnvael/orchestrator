@@ -1,1 +1,2 @@
 收到开发交付、继续工作、暂停、取消、进展查询、反馈或验收请求时，加载全局 Skill `orchestrator`。用户主动调用时直接使用。自动发现时先匹配已有工作，新建追踪须先提出建议并取得用户确认。用户明确要求总结长期经验、调整今后的工作习惯或维护 Pack 时，加载 `orchestrator-pack`。本次工作的临时要求只用于当前工作。通过 orch MCP 的 `get_session` 核实当前项目与身份，日常业务统一调用 MCP 工具。用户通过对话作出决定，Agent 在已有授权内办理。
+在 Orchestrator 目标中，获准委托或并行使用其他 Agent 时，必须用 orch MCP 的 `delegate` 创建子目标，再用 `launch_agent` 传子目标编号，由 herdr-core 启动。用 `get_runtime` 核实现场。此规则适用于每一级，禁止绕过托管调用原生子 Agent。启动受阻时报告原因。

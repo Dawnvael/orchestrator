@@ -253,9 +253,14 @@ impl HttpTools {
     }
 }
 
-#[tool_handler(router=self.routes, name="orch",
-    instructions="交互入口先用 get_session({cwd: 当前绝对工作目录}) 核对项目，已绑定的项目和本人当前目标可省略编号。继续工作时用 get_goal 的 include=[\"runtime\"] 查看 continuation，有多个候选时用 get_tree 核对。托管 Agent 用 get_session({}) 核对身份，可省略 project 和本人的 target。仅按用户明确决定代办用户操作。支持 operation_id 的写入应传唯一编号，重试复用同一编号。")]
+#[tool_handler(router = self.routes)]
 impl ServerHandler for HttpTools {
+    fn get_info(&self) -> ServerConfig {
+        server_info(
+            "交互入口先用 get_session({cwd: 当前绝对工作目录}) 核对项目，托管 Agent 用 get_session({}) 核对身份。已绑定的项目和本人当前目标可省略编号。",
+        )
+    }
+
     async fn call_tool(
         &self,
         request: CallToolRequestParams,

@@ -82,11 +82,16 @@ struct Resume {
 struct Delegate {
     /// 同一次写入重试时复用，新的操作使用新编号。
     operation_id: Option<String>,
+    /// 本人负责的父目标编号，默认当前目标。
     target: Option<Id>,
+    /// 子 Agent 的承担者名称，须区别于 user、本人和上级。
     owner: String,
+    /// 子 Agent 需要独立完成的任务。
     title: String,
     slug: Option<String>,
+    /// 直属上级将复查的交付物、验收条件和范围。
     check: String,
+    /// 委托原因及与父目标的关系。
     why: String,
 }
 
@@ -206,7 +211,7 @@ impl Server {
     }
 
     #[tool(
-        description = "交互会话按用户决定创建并认领根目标。启动进程用 launch_agent。在 hc 终端中分步使用 create_goal 和 claim_goal。"
+        description = "交互会话按用户决定创建并认领根目标。hc 终端内分步用 create_goal、claim_goal。需要其他 Agent 时用 delegate 创建子目标，再用 launch_agent 启动。"
     )]
     fn start_goal(&self, Parameters(args): Parameters<StartGoal>) -> CallToolResult {
         self.create(
@@ -276,7 +281,7 @@ impl Server {
     }
 
     #[tool(
-        description = "委托独立子目标，返回子目标编号。",
+        description = "多 Agent 协作或并行分工时，Owner 为每位下级创建直属子目标，返回的 target 是子目标编号。此步只记录委托，获准后用 launch_agent 传该编号启动托管 Agent。",
         annotations(read_only_hint = false, open_world_hint = false)
     )]
     fn delegate(&self, Parameters(args): Parameters<Delegate>) -> CallToolResult {

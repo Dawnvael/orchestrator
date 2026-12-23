@@ -443,6 +443,10 @@ fn global_entries_are_independent_of_user_owned_pack() {
     assert!(!p.path().join("user").exists());
     output(&mut p.global_entry(&install));
     output(&mut p.global_entry(&["doctor", "--host", "codex,claude"]));
+    for file in [guide, "fake-user/.claude/CLAUDE.md"] {
+        let content = fs::read_to_string(p.path().join(file)).unwrap();
+        assert!(content.contains(include_str!("../../skills/guide.md")));
+    }
     for host in [".agents", ".claude"] {
         for skill in ["orchestrator", "orchestrator-pack"] {
             let root = p
@@ -452,6 +456,12 @@ fn global_entries_are_independent_of_user_owned_pack() {
                 .join("skills")
                 .join(skill);
             assert!(root.read_link().is_ok() && root.join("SKILL.md").is_file());
+            if skill == "orchestrator" {
+                for path in ["SKILL.md", "references/commands.md"] {
+                    let content = fs::read_to_string(root.join(path)).unwrap();
+                    assert!(content.contains("launch_agent") && content.contains("herdr-core"));
+                }
+            }
         }
     }
     let basic = p.path().join("user/packs/basic");

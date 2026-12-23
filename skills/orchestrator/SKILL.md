@@ -1,6 +1,6 @@
 ---
 name: orchestrator
-description: 在开发交付、接手、暂停、继续、关闭或替代目标、查询进展、处理反馈或验收时使用 Orchestrator。读取当前规则和可用方法，操作目标、委托和交付。仅消费已有 Pack。
+description: 在开发交付、接手、暂停、继续、关闭或替代目标、查询进展、处理反馈或验收时使用 Orchestrator。负责多 Agent 协作、并行调研、委托、启动和管理 herdr-core 托管的子 Agent。仅消费已有 Pack。
 ---
 
 # 使用 Orchestrator
@@ -23,6 +23,12 @@ description: 在开发交付、接手、暂停、继续、关闭或替代目标�
 普通交互会话用 `get_tree`、`get_goal` 查找相关工作，有权时可用 `list_projects` 核对已登记项目。未登记时可直接使用用户资源。仅在用户决定追踪后登记，当前工作目录就是项目根时可随创建目标自动登记，否则用 `register_project` 明确传入已核实的绝对根路径。登记后重新读取规则。已绑定项目和实际工作区不符时停止写入并报告。
 
 根目标由用户决定。根据已有明确决定代办操作，缺少决定时向用户询问。直接上级复查子目标。托管进程沿用绑定的身份和目标。Pack 中的方法、角色和规则均不能授予额外权限。
+
+## 多 Agent 协作
+
+在 Orchestrator 目标内，Owner 可以自行完成工作。获准将独立成果交给其他 Agent 时，所有层级均通过 orch MCP 和 herdr-core 调度，禁止使用宿主原生子 Agent 或在外部自行拉起进程。
+
+先用 `list_hosts` 核对已安装的模型宿主。每项委托用 `delegate` 创建直属子目标，取得子目标编号。用 `get_goal` 核对该编号的 `continuation` 和运行状态，需启动时调用 `launch_agent`，传子目标编号和宿主。用 `get_runtime` 检查终端和宿主报告，按 `submit` 的请求逐项复查。启动回执不明先用 `recover_launch`，受阻时保留委托并向上级或用户报告。参数和恢复分支见[操作参考](references/commands.md)。
 
 ## 调整与交付
 

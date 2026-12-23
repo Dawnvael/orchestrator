@@ -115,7 +115,13 @@ exec /bin/cat"#,
         .unwrap();
     assert_eq!(config["model"].as_str(), Some("test-model"));
     assert_eq!(config["model_reasoning_effort"].as_str(), Some("high"));
-    assert!(run.join("AGENTS.md").is_file());
+    let guide = fs::read_to_string(run.join("AGENTS.md")).unwrap();
+    assert!(guide.contains("get_session({})") && guide.contains("orchestrator Skill"));
+    assert!(
+        guide.contains("delegate")
+            && guide.contains("launch_agent")
+            && guide.contains("herdr-core")
+    );
     assert_eq!(
         fs::read_link(run.join(".agents/skills/sample")).unwrap(),
         skill

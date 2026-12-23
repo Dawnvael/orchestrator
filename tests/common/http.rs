@@ -141,6 +141,10 @@ fn shared_http_isolates_projects_and_callers() {
         json!({}),
         403,
     );
+    let init = service.rpc(&user, "initialize", json!({
+        "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"orch-test","version":"1"}
+    }), 200);
+    super::mcp::assert_dispatch_instructions(&init);
     let tools = service.rpc(&user, "tools/list", json!({}), 200);
     assert_eq!(tools["tools"].as_array().unwrap().len(), 48);
     for index in 1..=10 {
@@ -196,12 +200,34 @@ exec /bin/cat"#,
     );
     let service = Service::start(p);
     let owner = service.start_goal("app");
-    service.call(
+    let delegation = service.call(
         &owner,
         "delegate",
         json!({"owner":"B","title":"check","check":"proof","why":"independent"}),
     );
-    let launch = service.call(&owner, "launch_agent", json!({"target":2,"host":"codex"}));
+    let next = &delegation["next_action"];
+    let detail = service.call(
+        &owner,
+        next["tool"].as_str().unwrap(),
+        next["arguments"].clone(),
+    );
+    let continuation = &detail["continuation"];
+    assert_eq!(continuation["action"], "launch_agent");
+    let launch = service.call(
+        &owner,
+        "launch_agent",
+        json!({"target":continuation["target"],"host":"codex"}),
+    );
+    let next = &launch["next_action"];
+    let runtime = service.call(
+        &owner,
+        next["tool"].as_str().unwrap(),
+        next["arguments"].clone(),
+    );
+    assert_eq!(runtime["goals"][0]["terminal"], launch["terminal"]);
+    let recovered = service.error(&owner, "recover_launch", json!({"target":2}));
+    assert_eq!(recovered["code"], "NO_PENDING_LAUNCH");
+    assert_eq!(recovered["recovery_tool"], "get_goal");
     let db = rusqlite::Connection::open(p.path().join("library/orchestrator.sqlite3")).unwrap();
     let ticket: String = db
         .query_row(
@@ -221,9 +247,12 @@ exec /bin/cat"#,
             "manage_pack" | "create_goal" | "feedback" | "list_projects"
         ));
     }
+    let session = service.call(&worker, "get_session", json!({}));
+    assert_eq!(session["actor"], "B");
+    assert_eq!(session["agent_orchestration"]["runtime"], "herdr-core");
     assert_eq!(
-        service.call(&worker, "get_session", json!({}))["actor"],
-        "B"
+        session["agent_orchestration"]["native_subagents_allowed"],
+        false
     );
     let config = p.path().join("app/client.toml");
     for _ in 0..100 {

@@ -20,7 +20,15 @@
 
 ## 协作与交付
 
-- 获得授权后用 `delegate` 委托独立结果，`list_hosts` 检查宿主，`launch_agent` 启动或恢复托管目标。启动回执丢失时先用 `recover_launch` 核实。按需使用 `get_workspace`、`read_terminal`。
+在 Orchestrator 目标中，获准协作后统一通过 herdr-core 运行下级 Agent。以下示例假设当前 Owner 要委托一次调研，示例中的 12 来自本次回执，操作编号按实际请求生成。
+
+1. 用 `list_hosts` 核对已安装的模型宿主和能力。选择 `codex` 或 `claude`，`console` 仅供人工练习。
+2. 调用 `delegate({"owner":"inbound","title":"只读核查入库流程","why":"独立核对入库链路","check":"列出入口、状态变化与代码位置","operation_id":"inbound-review-01"})`。此处省略的 `target` 是当前父目标，返回的 `target` 是新子目标。已有委托直接使用原编号。
+3. 调用 `get_goal({"target":12,"include":["runtime"]})`。按当前 `continuation` 行动。待启动时调用 `launch_agent({"target":12,"host":"codex"})`。并行任务逐项使用各自的子目标编号。已有现场、暂停、待复查或已结束时按原状态处理。
+4. 调用 `get_runtime({"target":12})` 查看终端和宿主报告。终端在线只说明进程仍在运行。宿主要求信任、登录或授权时，报告需要操作的终端。启动回执不明先用 `recover_launch({"target":12})` 核实，已退出的托管终端经授权用 `restart:true` 恢复。受阻时保留目标并报告，禁止改用宿主原生子 Agent。
+
+### 复查与交付
+
 - `send_message` 联系 parent 或直属子目标，`notify_agent` 提醒查看记录。用户反馈用 `feedback`，负责人通过 `reply` 答复对应反馈编号。
 - 用 `submit` 提交结果与证据。直属上级复查子目标，用 `get_goal` 核对当前 request 后调用 `accept` 或 `reject`。根目标的验收和退回需用户明确决定。沉默、建议或过期决定不能代替验收。
 

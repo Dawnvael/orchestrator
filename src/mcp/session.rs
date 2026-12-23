@@ -184,7 +184,7 @@ impl Server {
         let reader = self
             .reader(false)?
             .map_or("local_read_only", |a| a.name.as_str());
-        Ok(json!({
+        let mut session = json!({
             "mode":mode,"actor":actor.map(|a|&a.name),"target":target,
             "principal":self.actor.as_ref().map(|a|&a.name),
             "participant":actor.filter(|a|a.name!="user").map(|a|&a.name),
@@ -203,7 +203,15 @@ impl Server {
                 "launch_agent":self.actor.is_some() && !scope.user() && herdr::executable().is_ok(),
                 "desktop":crate::platform::desktop_available(),
                 "directory_protection":crate::sandbox::available()}
-        }))
+        });
+        if self.routes.has_route("delegate") {
+            session["agent_orchestration"] = json!({
+                "runtime":"herdr-core", "native_subagents_allowed":false,
+                "workflow":["list_hosts","delegate","get_goal","launch_agent","get_runtime"],
+                "guidance":"认领后重新核对能力。获准委托时用 delegate 返回的子目标 target 查看 continuation，需启动时传该编号给 launch_agent。回执不明用 recover_launch，受阻时报告。"
+            });
+        }
+        Ok(session)
     }
 }
 
@@ -218,7 +226,7 @@ struct Restore {
 #[tool_router(router = session_tools)]
 impl Server {
     #[tool(
-        description = "首先核对当前会话模式、项目、工作目录、参与者及可用能力。",
+        description = "首先核对会话、项目、身份及多 Agent 调度流程。首次登记或认领后重新核对 capabilities，托管 Agent 沿用绑定身份。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_session(&self) -> CallToolResult {

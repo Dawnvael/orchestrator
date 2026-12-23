@@ -258,7 +258,12 @@ fn start(
             placement,
             parent,
         )
-        .with_context(|| format!("启动回执未确认，请执行 recover {id}"))?;
+        .with_context(|| {
+            crate::fault::Fault::new(
+                "LAUNCH_PENDING",
+                format!("启动回执未确认，请先用 recover_launch 核对 G{id}（CLI 为 recover {id}）"),
+            )
+        })?;
     let address = binding.address.clone();
     confirm(store, id, &op, binding)?;
     Ok(address)
@@ -293,7 +298,10 @@ fn confirm(store: &mut Store, id: Id, op: &Launch, binding: Binding) -> Result<(
 pub fn recover(store: &mut Store, actor: &Actor, id: Id) -> Result<Option<(String, String)>> {
     let op = store.write(|db, goals| {
         actor.manage(goals, goal(goals, id)?)?;
-        store::pending(db, id)?.context("没有待确认的启动操作，请使用 live")
+        store::pending(db, id)?.context(crate::fault::Fault::new(
+            "NO_PENDING_LAUNCH",
+            "没有待确认的启动操作，请用 get_goal 包含 runtime 核对现有绑定（CLI 为 live）",
+        ))
     })?;
     if let Some(binding) = herdr::rpc::Rpc::connect(true)?.lookup(&op)? {
         let address = binding.address.clone();
