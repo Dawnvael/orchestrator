@@ -108,8 +108,17 @@ pub struct Session {
     pub terminal: Option<Binding>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Strategy {
+    #[serde(flatten)]
+    pub resource: Resource,
+    pub reason: String,
+}
+
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Goal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<Strategy>,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
@@ -144,6 +153,14 @@ pub fn goal(goals: &Goals, id: Id) -> Result<&Goal> {
 }
 
 impl Goal {
+    // Goals created before strategy snapshots use the built-in guidance.
+    pub fn effective_strategy(&self) -> Strategy {
+        self.strategy.clone().unwrap_or_else(|| Strategy {
+            resource: Resource::balanced(),
+            reason: "旧目标沿用内置策略".into(),
+        })
+    }
+
     pub fn summary(g: &Self) -> Self {
         Self {
             title: g.title.clone(),
@@ -274,7 +291,9 @@ impl Goal {
                 title,
                 slug,
                 check,
+                strategy,
             } => {
+                self.strategy = strategy;
                 self.owner = owner;
                 self.title = title;
                 self.slug = slug;
@@ -287,7 +306,9 @@ impl Goal {
                 slug,
                 why,
                 check,
+                strategy,
             } => {
+                self.strategy = strategy;
                 self.parent = parent;
                 self.owner = owner;
                 self.title = title;
@@ -325,6 +346,7 @@ impl Goal {
                     self.role_snapshot = s.role_snapshot;
                 }
             }
+            Fact::Strategy(strategy) => self.strategy = Some(strategy),
             Fact::Plan { text } => self.plan = text,
             Fact::Use(method) => {
                 self.previous.clear();

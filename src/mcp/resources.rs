@@ -7,6 +7,7 @@ use crate::pack::{CatalogReader, Kind};
 enum DocumentKind {
     Role,
     Playbook,
+    Strategy,
     Policy,
 }
 
@@ -15,6 +16,7 @@ impl DocumentKind {
         match self {
             Self::Role => Kind::Role,
             Self::Playbook => Kind::Playbook,
+            Self::Strategy => Kind::Strategy,
             Self::Policy => Kind::Policy,
         }
     }
@@ -72,7 +74,7 @@ impl Server {
 #[tool_router(router = resource_tools, vis="pub(super)")]
 impl Server {
     #[tool(
-        description = "列出已启用包中的角色、方法或规则候选，返回 ID、来源、版本和摘要。",
+        description = "列出已启用包中的角色、方法、策略或规则候选，返回 ID、来源、版本和摘要。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn list_resources(&self, Parameters(args): Parameters<List>) -> CallToolResult {
@@ -143,10 +145,14 @@ impl Server {
     }
 
     #[tool(
-        description = "读取项目当前的 Policy 和 Lint 配置快照。已运行会话的实际保护范围取决于启动方式和启动时的配置。",
+        description = "读取项目当前的 默认策略、Policy 和 Lint 配置快照。已运行会话的实际保护范围取决于启动方式和启动时的配置。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_context(&self) -> CallToolResult {
-        self.with_store(|store| Ok(serde_json::to_value(store.context()?)?))
+        self.with_store(|store| {
+            let mut context = serde_json::to_value(store.context()?)?;
+            context["strategy"] = json!(store.catalog().default_strategy()?);
+            Ok(context)
+        })
     }
 }

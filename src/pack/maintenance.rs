@@ -23,7 +23,14 @@ pub(super) fn init(path: &Path) -> Result<()> {
         path.join("pack.toml"),
         format!("[pack]\nname = \"{name}\"\nversion = \"0.1.0\"\nschema = 1\n"),
     )?;
-    for dir in ["roles", "playbooks", "skills", "policies", "lints"] {
+    for dir in [
+        "roles",
+        "playbooks",
+        "strategies",
+        "skills",
+        "policies",
+        "lints",
+    ] {
         fs::create_dir(path.join(dir))?;
     }
     Ok(())

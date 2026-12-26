@@ -12,7 +12,7 @@ use crate::pack::ResourceContext;
 pub(crate) use crate::pack::{ActiveLint, ProjectContext};
 use std::path::PathBuf;
 
-pub(crate) const DELEGATION: &str = "在 Orchestrator 目标中，获准安排其他 Agent（含并行调研、下级再委托）时，统一由 herdr-core 启动和管理。\
+pub(crate) const DELEGATION: &str = "接手目标、完成探索或调整计划时，依据目标策略主动评估分工和独立复查机会。策略不授予权限。获准安排其他 Agent（含并行调研、下级再委托）时，统一由 herdr-core 启动和管理。\
     用 list_hosts 核对宿主，逐项 delegate 创建直属子目标。用 get_goal 核对子目标的 continuation，需启动时调用 launch_agent，target 传子目标编号。\
     用 get_runtime 核实现场。启动回执不明先 recover_launch，受阻时保留子目标并报告。禁止改用宿主原生子 Agent 或自行拉起其他 Agent。";
 
@@ -75,12 +75,16 @@ impl LaunchContext {
             .as_ref()
             .map(|r| r.content.as_str())
             .unwrap_or_default();
+        let strategy = goal.effective_strategy();
         let instructions = format!(
-            "# Orchestrator · G{id}\n\n你以{}身份负责 G{id}，承担者 {}，已认领。\n{role}\n\n实际项目目录：{}\n临时材料目录：{}\n{guide}\n{DELEGATION}\n每次继续前先检查目标状态和用户反馈，暂停或关闭时停止推进，恢复时按当前代码重新核对计划。遵守项目授权，未获授权时勿自行启动其他 Agent 或对外操作。\n\n{}",
+            "# Orchestrator · G{id}\n\n你以{}身份负责 G{id}，承担者 {}，已认领。\n{role}\n\n实际项目目录：{}\n临时材料目录：{}\n{guide}\n当前工作策略 {}（{}）\n{}\n{DELEGATION}\n每次继续前先检查目标状态和用户反馈，暂停或关闭时停止推进，恢复时按当前代码重新核对计划。遵守项目授权，未获授权时勿自行启动其他 Agent 或对外操作。\n\n{}",
             op.role,
             goal.owner,
             crate::platform::external_path(&self.project).display(),
             crate::platform::external_path(&layout.scratch()).display(),
+            strategy.resource.reference,
+            strategy.reason,
+            strategy.resource.content,
             self.resources.rules.instructions()
         );
         Ok((

@@ -114,10 +114,11 @@ impl Server {
             let id = self.target(requested)?;
             let actor = self.participant_for(store, id)?;
             let context = store.context()?;
+            let strategy = store.goal(id)?.effective_strategy();
             let response = if let Some(address) = &actor.address {
                 runtime::bind(store, &actor, id, address, role, Some(resume))?;
                 delivery::kick(store, id);
-                json!({"target":id,"terminal":address,"context":context})
+                json!({"target":id,"terminal":address,"context":context,"strategy":strategy})
             } else {
                 let fact = workflow::participation(store, session, role, resume)?;
                 let receipt = record(
@@ -129,7 +130,7 @@ impl Server {
                         notify: true,
                     },
                 )?;
-                json!({"target":id,"event":receipt.event,"action":receipt.action,"context":context})
+                json!({"target":id,"event":receipt.event,"action":receipt.action,"context":context,"strategy":strategy})
             };
             self.enroll(actor, id);
             Ok(response)
@@ -161,6 +162,7 @@ impl Server {
                 address: None,
             };
             let root = Fact::New {
+                strategy: None,
                 owner: args.owner,
                 title: args.title,
                 slug: args.slug,
@@ -181,12 +183,12 @@ impl Server {
                 }
                 return Ok(json!({
                     "target": receipt.target, "event": receipt.event, "claim_event": event,
-                    "claimed": true, "context": created.context
+                    "claimed": true, "context": created.context, "strategy": created.strategy
                 }));
             }
             Ok(json!({
                 "target": receipt.target, "event": receipt.event,
-                "action": receipt.action, "context": created.context
+                "action": receipt.action, "context": created.context, "strategy": created.strategy
             }))
         })
     }
@@ -286,6 +288,7 @@ impl Server {
     )]
     fn delegate(&self, Parameters(args): Parameters<Delegate>) -> CallToolResult {
         self.change(args.target, args.operation_id, |parent| Fact::Delegate {
+            strategy: None,
             parent,
             owner: args.owner,
             title: args.title,

@@ -29,7 +29,7 @@ struct PackPath {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Resource {
-    /// role, playbook, skill, policy or lint
+    /// role, playbook, strategy, skill, policy or lint
     #[schemars(with = "String")]
     kind: crate::pack::Kind,
     id: String,

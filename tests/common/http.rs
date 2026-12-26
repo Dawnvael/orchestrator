@@ -146,7 +146,9 @@ fn shared_http_isolates_projects_and_callers() {
     }), 200);
     super::mcp::assert_dispatch_instructions(&init);
     let tools = service.rpc(&user, "tools/list", json!({}), 200);
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 48);
+    let routes = tools["tools"].as_array().unwrap();
+    assert_eq!(routes.len(), 49);
+    assert!(routes.iter().any(|tool| tool["name"] == "use_strategy"));
     for index in 1..=10 {
         service.start_goal(&format!("app{index}"));
     }

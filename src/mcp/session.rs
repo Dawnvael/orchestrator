@@ -68,6 +68,7 @@ impl Server {
                 "reply",
                 "submit",
                 "use_playbook",
+                "use_strategy",
                 "stop_playbook",
                 "send_message",
             ] {
@@ -208,7 +209,7 @@ impl Server {
             session["agent_orchestration"] = json!({
                 "runtime":"herdr-core", "native_subagents_allowed":false,
                 "workflow":["list_hosts","delegate","get_goal","launch_agent","get_runtime"],
-                "guidance":"认领后重新核对能力。获准委托时用 delegate 返回的子目标 target 查看 continuation，需启动时传该编号给 launch_agent。回执不明用 recover_launch，受阻时报告。"
+                "guidance":"认领后核对能力和目标策略，主动评估分工。获准委托时用 delegate 返回的子目标 target 查看 continuation，需启动时传该编号给 launch_agent。回执不明用 recover_launch，受阻时报告。"
             });
         }
         Ok(session)
@@ -288,7 +289,9 @@ impl Server {
                 ensure!(self.terminal.is_none(), "使用 bind_terminal 关联当前终端");
             }
             self.enroll(actor, args.target);
-            self.describe(store)
+            let mut session = self.describe(store)?;
+            session["strategy"] = json!(goal.effective_strategy());
+            Ok(session)
         })
     }
 }

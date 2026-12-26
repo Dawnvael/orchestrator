@@ -89,6 +89,7 @@ impl View {
                 })
             })
             .collect::<Vec<_>>();
+        let strategy = self.full(id).then(|| goal.effective_strategy());
         Ok(json!({
             "id":id, "parent":goal.parent, "owner":goal.owner,
             "title":goal.title,"slug":goal.slug,"check":goal.check,"why":goal.why,
@@ -97,6 +98,8 @@ impl View {
             "replacement":goal.replacement,"predecessor":goal.predecessor,
             "pending_feedback_count":self.pending_feedback_count(id),
             "result":goal.result,"evidence":goal.evidence,"request":goal.request(),
+            "strategy":strategy.as_ref().map(|s| &s.resource.reference),
+            "strategy_reason":strategy.as_ref().map(|s| &s.reason),
             "children":children,"role":goal.role_snapshot.as_ref().map(|role| &role.reference),
             "playbooks":goal.methods().map(|m| &m.path).collect::<Vec<_>>(),
             "playbook":goal.method.as_ref().map(|method| &method.path)

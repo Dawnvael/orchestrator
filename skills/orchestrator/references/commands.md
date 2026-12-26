@@ -16,6 +16,7 @@
 - 核对 `principal`、`participant`、`read_as` 和 `read_scope`。认领后按承担者范围读取，用户明确要求全项目查询或代办运行操作时才在支持的工具中传 `as_user: true`。交互连接刷新时，按原项目、`target` 和 `participation_id` 调用 `restore_participation`，再核对会话。
 - 对声明 `operation_id` 的写入，在顶层传入本次操作唯一编号。同一意图重试保持编号、参数和有效身份一致。按业务错误的 `code`、`retryable` 和 `recovery_tool` 核对现场。编号冲突时先确认原操作结果。
 - 继续前用 `get_goal({"include":["runtime"]})` 核对 `phase`、`paused_by`、`continuation`。可再附加 `history`、`resources`、`workspace`。用户要查看现场时可提供 `tracking_url`。中断后用 `resume` 恢复同一承担者的手动会话。一个交互会话固定一名承担者，多目标操作显式传 target。用 `get_history` 核对历史，用 `get_runtime` 核实终端。需要绑定现有终端时用 `bind_terminal`。
+- 用 `get_goal_resources` 核对 `strategy` 的正文、来源、版本和理由。用 `list_resources({"kind":"strategy"})` 发现策略，按需比较、读取。已认领的 Owner 可用 `use_strategy({"id":"basic/balanced","reason":"按用户要求兼顾速度和独立验证","operation_id":"strategy-01"})` 切换，再读取快照。每个目标采用一个策略。新子目标继承委托时的快照，已有子目标沿用原策略。
 - 用 `use_playbook` 保存选用理由和快照，`update_plan` 记录方案，`stop_playbook` 停用某项方法。计划变更不能改变验收条件。
 
 ## 协作与交付

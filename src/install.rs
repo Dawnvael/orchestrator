@@ -55,6 +55,7 @@ const BASIC: &[(&str, &str)] = bundle!(
     "orchestrator-packs/basic",
     "pack.toml",
     "roles/engineer.md",
+    "strategies/balanced.md",
     "roles/researcher.md",
     "playbooks/feature.md",
     "playbooks/bug-fix.md",

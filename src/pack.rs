@@ -108,6 +108,7 @@ fn folder(kind: &str) -> Result<&'static str> {
     Ok(match kind {
         "role" => "roles",
         "playbook" => "playbooks",
+        "strategy" => "strategies",
         "policy" => "policies",
         "lint" => "lints",
         "skill" => "skills",
@@ -122,7 +123,7 @@ fn extension(kind: &str) -> &'static str {
 fn load_kind(path: &Path, selected: Option<&str>) -> Result<Catalog> {
     let meta = manifest(path)?;
     let mut entries = BTreeMap::new();
-    for kind in ["role", "playbook", "skill", "policy", "lint"] {
+    for kind in ["role", "playbook", "strategy", "skill", "policy", "lint"] {
         if selected.is_some_and(|choice| choice != kind) {
             continue;
         }

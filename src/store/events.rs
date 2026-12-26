@@ -148,8 +148,28 @@ pub(super) fn append_to(
     actor: &str,
     id: Id,
     current: Goal,
-    fact: Fact,
+    mut fact: Fact,
 ) -> Result<(Id, String)> {
+    // Pin the decision in the creation event so replay never consults live Pack files.
+    match &mut fact {
+        Fact::New { strategy, .. } => {
+            *strategy = Some(Strategy {
+                resource: crate::pack::CatalogReader::new(db).default_strategy()?,
+                reason: "创建目标时的默认策略".into(),
+            });
+        }
+        Fact::Delegate {
+            parent, strategy, ..
+        } => {
+            let owner = find(db, *parent)?.context("找不到父目标")?;
+            *strategy = Some(Strategy {
+                resource: owner.effective_strategy().resource,
+                reason: format!("继承 G{parent} 委托时的策略"),
+            });
+        }
+        _ => {}
+    }
+
     let Value::Object(tagged) = serde_json::to_value(&fact)? else {
         anyhow::bail!("事件格式无效");
     };

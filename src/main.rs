@@ -445,6 +445,7 @@ fn mutate(store: &mut Store, actor: &Actor, cmd: Command) -> Result<()> {
         } => (
             0,
             Fact::New {
+                strategy: None,
                 owner,
                 title,
                 slug,
@@ -472,6 +473,7 @@ fn mutate(store: &mut Store, actor: &Actor, cmd: Command) -> Result<()> {
         } => (
             target,
             Fact::Delegate {
+                strategy: None,
                 parent: target,
                 owner,
                 title,

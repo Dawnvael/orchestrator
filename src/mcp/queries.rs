@@ -41,7 +41,7 @@ struct GoalQuery {
 }
 
 fn resources(goal: &crate::work::Goal) -> Value {
-    json!({"role":goal.role_snapshot,"playbook":goal.method,"playbooks":goal.methods().collect::<Vec<_>>()})
+    json!({"strategy":goal.effective_strategy(),"role":goal.role_snapshot,"playbook":goal.method,"playbooks":goal.methods().collect::<Vec<_>>()})
 }
 
 #[tool_router(router = query_tools, vis="pub(super)")]
@@ -151,7 +151,7 @@ impl Server {
     }
 
     #[tool(
-        description = "读取目标实际选用的角色和方法快照，适合中断后恢复。",
+        description = "读取目标实际选用的策略、角色和方法快照，适合中断后恢复。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_goal_resources(&self, Parameters(args): Parameters<Target>) -> CallToolResult {

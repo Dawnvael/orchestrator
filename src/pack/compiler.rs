@@ -32,6 +32,7 @@ fn target_key(source: &str, url: &str) -> Option<String> {
         "policy" => vec!["policies"],
         "role" => vec!["roles"],
         "playbook" => vec!["playbooks"],
+        "strategy" => vec!["strategies"],
         "skill" => vec!["skills", name],
         _ => return None,
     };
@@ -47,6 +48,7 @@ fn target_key(source: &str, url: &str) -> Option<String> {
     match parts.as_slice() {
         ["policies", file] => Some(format!("policy/{}", file.strip_suffix(".md")?)),
         ["roles", file] => Some(format!("role/{}", file.strip_suffix(".md")?)),
+        ["strategies", file] => Some(format!("strategy/{}", file.strip_suffix(".md")?)),
         ["playbooks", file] => Some(format!("playbook/{}", file.strip_suffix(".md")?)),
         ["skills", skill, "SKILL.md"] => Some(format!("skill/{skill}")),
         _ => None,
@@ -91,7 +93,7 @@ pub(super) fn parse(key: &str, raw: &str) -> Result<Document> {
         }
         _ => Header::default(),
     };
-    if key.starts_with("policy/") {
+    if key.starts_with("policy/") || key.starts_with("strategy/") {
         ensure!(
             blocks
                 .iter()

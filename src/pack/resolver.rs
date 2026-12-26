@@ -300,6 +300,10 @@ pub fn resolve(
             return Ok((source.scope.into(), catalog.meta.version, body));
         }
     }
+    if kind == "strategy" && id == "basic/balanced" && revision.is_none() {
+        let builtin = super::Resource::balanced();
+        return Ok(("builtin".into(), builtin.pack_version, builtin.content));
+    }
     ensure!(!disabled, "资源包 {pack} 已停用");
     anyhow::bail!(crate::fault::Fault::new(
         "RESOURCE_NOT_FOUND",
@@ -327,6 +331,17 @@ pub fn effective(
             }
         }
     }
+    if kind == "strategy" {
+        let builtin = super::Resource::balanced();
+        items.entry(builtin.reference).or_insert_with(|| {
+            let source = SourceRecord {
+                scope: "builtin",
+                version: builtin.pack_version,
+                path: PathBuf::new(),
+            };
+            (source, builtin.content)
+        });
+    }
     Ok(items)
 }
 
@@ -342,6 +357,9 @@ pub fn explain(db: &Connection, kind: &str, id: &str) -> Result<serde_json::Valu
     let (_, plain) = split(id)?;
     let (pack, item) = plain.split_once('/').context("需要包名/资源名")?;
     let mut candidates = vec![];
+    if winner == "builtin" {
+        candidates.push(serde_json::json!({"scope":"builtin","enabled":true,"selected":true}));
+    }
     for source in sources.into_iter().filter(|s| s.name == pack) {
         let path = source.file(kind, item)?;
         if path.is_file() || source.fallback.is_some() {

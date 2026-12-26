@@ -897,6 +897,84 @@ fn first_cli_write_rolls_back_on_invalid_project_config() {
 }
 
 #[test]
+fn strategy_defaults_switching_and_delegation_pin_the_original_content() {
+    let p = Project::new();
+    p.shared_pack();
+    p.put(
+        "user/packs/basic/strategies/fast.md",
+        "# Fast\n## Parallel\nSplit work",
+    );
+    p.put(
+        "user/packs/basic/strategies/careful.md",
+        "# Careful\nReview independently",
+    );
+    p.put("user/config.toml", "[strategy]\ndefault='basic/fast'");
+    p.put(
+        "app/.orchestrator/project.toml",
+        "[strategy]\ndefault='basic/careful'",
+    );
+    let mut owner = Client::start(p.scoped("app", &["mcp", "--interactive"]));
+    let created = owner.call(
+        "start_goal",
+        json!({
+            "goal":{"owner":"A","title":"root","check":"proof"}, "session":"main"
+        }),
+    );
+    assert_eq!(created["strategy"]["reference"], "basic/careful");
+    assert_eq!(
+        owner.call("list_resources", json!({"kind":"strategy"}))["resources"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(
+        owner
+            .text(
+                "read_resource",
+                json!({"kind":"strategy","id":"basic/fast","section":"Parallel"})
+            )
+            .contains("Split work")
+    );
+    let selection = json!({"id":"basic/fast","reason":"parallel modules","operation_id":"choose"});
+    let receipt = owner.call("use_strategy", selection.clone());
+    owner.call(
+        "delegate",
+        json!({"owner":"B","title":"child","why":"independent","check":"proof"}),
+    );
+    p.put("user/packs/basic/strategies/fast.md", "Different strategy");
+    p.put("app/.orchestrator/project.toml", "");
+    assert_eq!(owner.call("use_strategy", selection), receipt);
+    let pinned = owner.call("get_goal_resources", json!({}));
+    assert_eq!(pinned["strategy"]["reason"], "parallel modules");
+    assert_eq!(
+        pinned["strategy"]["content"],
+        "# Fast\n## Parallel\nSplit work"
+    );
+    owner.call(
+        "use_strategy",
+        json!({"id":"basic/careful","reason":"review"}),
+    );
+    let mut worker = Client::start(p.scoped("app", &["--as", "B", "mcp"]));
+    let claim = worker.call("claim_goal", json!({"target":2,"session":"child"}));
+    assert_eq!(claim["strategy"]["version"], pinned["strategy"]["version"]);
+    assert_eq!(
+        worker.call("get_context", json!({}))["strategy"]["content"],
+        "Different strategy"
+    );
+    let detail = worker.call("get_goal", json!({"target":2,"include":["resources"]}));
+    assert_eq!(detail["resources"]["strategy"], claim["strategy"]);
+    assert_eq!(detail["strategy"], "basic/fast");
+    worker.denied(
+        "use_strategy",
+        json!({"target":1,"id":"basic/fast","reason":"forbidden"}),
+    );
+    let root = owner.call("get_goal", json!({}));
+    assert_eq!(root["strategy"], "basic/careful");
+    assert_eq!(root["strategy_reason"], "review");
+}
+
+#[test]
 fn interactive_owner_delegates_and_only_reviews_direct_reports() {
     let p = Project::new();
     let mut owner = Client::start(p.scoped("app", &["mcp", "--interactive"]));

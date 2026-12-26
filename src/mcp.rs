@@ -175,7 +175,7 @@ fn server_info(entry: &str) -> ServerConfig {
         "{entry} 用 get_context 查询规则。仅按用户明确决定代办用户操作。\n{}\n\
          继续工作用 get_goal(include=[\"runtime\"]) 核对 continuation，多个候选用 get_tree。\
          支持 operation_id 的写入应传唯一编号，重试复用同一编号。\
-         用 list_resources、inspect_resources、read_resource 按需选择方法和角色。\
+         用 list_resources、inspect_resources、read_resource 按需比较策略、方法和角色。用 get_goal_resources 读取目标策略，按用户偏好用 use_strategy 切换。\
          用 send_message 联系直属上下级，submit 送审，直属上级复查子目标，用户验收根目标。",
         crate::context::DELEGATION
     );

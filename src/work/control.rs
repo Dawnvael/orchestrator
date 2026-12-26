@@ -92,6 +92,7 @@ impl Control {
                 ensure!(root.parent == 0, "仅可替代根目标");
                 ensure!(owner != "user", "user 保留给用户");
                 let new = Fact::New {
+                    strategy: None,
                     owner,
                     title,
                     check,

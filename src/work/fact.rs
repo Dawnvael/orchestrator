@@ -9,6 +9,8 @@ pub enum Fact {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slug: Option<String>,
         check: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strategy: Option<Strategy>,
     },
     Delegate {
         parent: Id,
@@ -18,6 +20,8 @@ pub enum Fact {
         slug: Option<String>,
         why: String,
         check: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strategy: Option<Strategy>,
     },
     Pause {
         source: Id,
@@ -42,6 +46,7 @@ pub enum Fact {
     // Old clients replaced the active method on every use.
     Use(Method),
     Select(Method),
+    Strategy(Strategy),
     Stop {
         path: String,
         reason: String,
@@ -83,6 +88,7 @@ impl Fact {
                 title,
                 slug,
                 check,
+                ..
             }
             | Self::Delegate {
                 owner,
@@ -106,6 +112,7 @@ impl Fact {
             }
             Self::Submit { result, evidence } => required(&[result, evidence]),
             Self::Accept { reason, .. } | Self::Reject { reason, .. } => required(&[reason]),
+            Self::Strategy(s) => required(&[&s.resource.content, &s.reason]),
             Self::Stop { path, reason } => required(&[path, reason]),
             Self::Select(m) | Self::Use(m) => {
                 required(&[&m.path, &m.reason, &m.version, &m.content])?;

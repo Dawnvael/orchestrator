@@ -246,6 +246,7 @@ fn pack_role_recovery() {
         "personal/check",
     ]);
     p.until(&["read", "1"], "original-instructions");
+    p.until(&["read", "1"], "basic/balanced");
     fs::write(&role, "updated-instructions").unwrap();
     p.run(&["--as", "user", "pack", "refresh", "personal"]);
     p.run(&["--as", "user", "pack", "remove", "personal"]);
@@ -253,6 +254,7 @@ fn pack_role_recovery() {
     p.until(&["live"], "已退出");
     p.run(&["--as", "user", "launch", "1", "console"]);
     p.until(&["read", "1"], "original-instructions");
+    p.until(&["read", "1"], "basic/balanced");
     assert!(!p.run(&["show", "1"]).contains("updated-instructions"));
 }
 

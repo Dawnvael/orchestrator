@@ -18,7 +18,14 @@ pub struct Selection {
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
+pub struct StrategyConfig {
+    pub default: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
 pub struct Config {
+    pub strategy: StrategyConfig,
     pub defaults: Defaults,
     pub profiles: BTreeMap<String, Profile>,
     pub packs: Selection,

@@ -105,10 +105,11 @@ fn progressive_disclosure_and_live_updates() {
         client.call("list_resources", json!({"kind":"role"}))["resources"],
         json!([])
     );
-    assert_eq!(
-        client.call("get_context", json!({})),
-        json!({"policies":[],"lints":[]})
-    );
+    let mut context = client.call("get_context", json!({}));
+    let strategy = context.as_object_mut().unwrap().remove("strategy").unwrap();
+    assert_eq!(strategy["reference"], "basic/balanced");
+    assert_eq!(strategy["source"], "builtin");
+    assert_eq!(context, json!({"policies":[],"lints":[]}));
     project.run(&["--as", "user", "pack", "init", "demo"]);
     let pack = project.path().join("demo");
     fs::write(pack.join("roles/dev.md"), "# 工程师\n## 职责\n实现").unwrap();
@@ -416,7 +417,10 @@ fn multiple_methods_replay_and_visibility() {
     p.run(&["--as", "user", "new", "A", "root", "proof"]);
     let mut a = Client::connect(&p, "A");
     let claim = a.call("claim_goal", json!({"target":1,"session":"manual"}));
-    assert_eq!(claim["context"], a.call("get_context", json!({})));
+    let mut context = a.call("get_context", json!({}));
+    let default = context.as_object_mut().unwrap().remove("strategy").unwrap();
+    assert_eq!(claim["context"], context);
+    assert_eq!(claim["strategy"]["version"], default["version"]);
     assert!(
         a.text(
             "read_resource",

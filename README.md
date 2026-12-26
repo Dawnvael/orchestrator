@@ -137,7 +137,7 @@ orch playbook node basic/bug-fix 复现
 新开会话时按宿主提示确认项目信任和服务启用。Skill 目录通过软链接关联整个 `skills/<名称>/`，脚本和参考资料随目录一起提供。宿主负责发现及执行。用户级 basic 通过清单默认启用五条 Policy，样本目录保护 Lint 需单独启用。
 
 - `orch pack add ./my-pack` 登记目录、校验文档并启用。独立 CLI 可直接执行，已指定身份时由 user 管理。托管 Agent 无权修改登记。
-- Role、Playbook 编辑后下次查询直接读取文件，MCP 按需在内存缓存解析结果。已认领角色和已选方法的原文保存在工作记录中，恢复时可用 `get_goal_resources` 读取。
+- Role、Playbook、Strategy 编辑后下次查询直接读取文件，MCP 按需在内存缓存解析结果。已认领角色、已选方法和策略的原文保存在工作记录中，恢复时可用 `get_goal_resources` 读取。
 - `orch pack diff my-pack` 对比上次登记或刷新时的指纹。新增或删除 Skill 后执行 `orch --as user pack refresh my-pack` 校验资源并同步链接。修改原生 Skill 的内容后按宿主需要重新加载。
 - `orch --as user pack disable my-pack` 停用当前项目的来源并重新计算链接，`enable` 恢复，`remove` 解除登记。用户级包管理在命令中加 `--user`。用户自行替换的链接和 Pack 源文件保留。
 - 导入后继续支持已有工作快照和历史版本的 CLI `--revision` 查询。新登记的包只存目录、清单与内容指纹。请保留源目录。
@@ -146,7 +146,7 @@ orch playbook node basic/bug-fix 复现
 
 自动发现 `~/.orchestrator/packs/<目录>/pack.toml` 与 `<项目>/.orchestrator/packs/<目录>/pack.toml`。包名来自清单。也可通过 `pack add --user <路径>` 或 `pack add --project <路径>` 登记外部目录。`pack list` 展示两层来源，`--user` 与 `--project` 放在 Pack 子命令后时筛选管理范围。登记到同一层的同名包只能有一个来源。
 
-按 **包名、资源类型、资源名** 选择完整定义，项目优先。例如项目 basic 只提供 `playbooks/bug-fix.md`，就只替换这一项，`roles/engineer.md`、其他方法、Policy、Lint 和 Skill 继续从用户 basic 读取。删除项目覆盖文件后下次读取自动回退。`user:` 和 `project:` 指定精确来源，找不到该项时返回错误。项目同名文件内容为空或读取失败时会报错，便于发现损坏的覆盖。已选用的角色和方法保留当时的来源、版本、哈希和全文。
+按 **包名、资源类型、资源名** 选择完整定义，项目优先。例如项目 basic 只提供 `playbooks/bug-fix.md`，就只替换这一项，`roles/engineer.md`、其他方法、Policy、Lint 和 Skill 继续从用户 basic 读取。删除项目覆盖文件后下次读取自动回退。`user:` 和 `project:` 指定精确来源，找不到该项时返回错误。项目同名文件内容为空或读取失败时会报错，便于发现损坏的覆盖。已选用的角色、方法和策略保留当时的来源、版本、哈希和全文。
 
 ```sh
 orch playbook explain basic/bug-fix
@@ -287,7 +287,7 @@ inspect_resources({"kind":"playbook","ids":["basic/bug-fix","basic/investigation
 read_resource({"kind":"playbook","id":"basic/bug-fix","section":"复现"})
 ```
 
-`kind` 支持 `role`、`playbook` 和 `policy`。渐进式披露由 Agent 调用工具触发。启动指引提示按需发现方法，`list_resources` 返回逐项覆盖后的 ID、来源和摘要，缺少摘要时使用标题。`inspect_resources` 提供章节目录，`read_resource` 按需载入内容。概览保留传入顺序，正文可按章节标题或从 1 开始的编号字符串截取。省略 `section` 时提供全文。Skill 由宿主原生入口使用。
+`kind` 支持 `role`、`playbook`、`strategy` 和 `policy`。渐进式披露由 Agent 调用工具触发。启动指引提示按需发现方法，`list_resources` 返回逐项覆盖后的 ID、来源和摘要，缺少摘要时使用标题。`inspect_resources` 提供章节目录，`read_resource` 按需载入内容。概览保留传入顺序，正文可按章节标题或从 1 开始的编号字符串截取。省略 `section` 时提供全文。Skill 由宿主原生入口使用。
 
 ### 使用 MCP 推进工作
 
@@ -335,8 +335,9 @@ A 可以通过 `claim_goal` 认领，传入会话说明 `session` 和可选 `rol
 | `diff_playbook`、`manage_pack`、`maintain_playbook` | 只读比较方法，按用户决定管理包、定制或推广单项方法 |
 | `validate_pack`、`diff_pack`、`refresh_pack`、`sync_skills` | 校验与同步，修改用户层显式传 `user: true` |
 | `get_tree`、`get_goal`、`get_history`、`get_goal_resources` | 按身份读取目标树、工作现场、历史、固定快照 |
-| `get_context` | 当前项目的 Policy、Lint 和适用路径 |
-| `list_resources`、`inspect_resources`、`read_resource` | 按需发现、比较和读取 Role、Playbook、Policy |
+| `get_context` | 当前项目的默认策略、Policy、Lint 和适用路径 |
+| `use_strategy` | 已认领的 Owner 切换本目标的工作策略，记录快照和理由 |
+| `list_resources`、`inspect_resources`、`read_resource` | 按需发现、比较和读取 Role、Playbook、Strategy、Policy |
 | `get_runtime` | 批量读取指定目标和直属子目标的 Herdr 运行状态 |
 | `list_hosts`、`get_workspace` | 查询适配器能力、本人目标的工作区与历次运行 |
 | `create_goal`、`delegate` 的 `slug`，`launch_agent` 的 `profile` | 可选工作短名称和项目运行配置 |
@@ -360,7 +361,7 @@ A 可以通过 `claim_goal` 认领，传入会话说明 `session` 和可选 `rol
 下列工具支持在顶层传入可选的 `operation_id`（非空，最长 128 字节）。每次业务意图生成新编号，重试时沿用原编号、参数、项目和有效身份。多目标会话显式指定目标或消息来源。
 
 - 建立与委托用 `create_goal`、`start_goal`、`delegate`。
-- 计划与方法用 `update_plan`、`use_playbook`、`stop_playbook`。
+- 计划、策略与方法用 `update_plan`、`use_strategy`、`use_playbook`、`stop_playbook`。
 - 沟通与复查用 `feedback`、`reply`、`submit`、`accept`、`reject`、`send_message`、`notify_agent`。
 
 同一编号与请求返回首次提交的结果。首次建目标的回执包含当时的规则，查询当前规则用 `get_context`。回放回执只返回原结果，重连后的身份恢复需要单独核对。编号冲突返回 `OPERATION_CONFLICT`。省略编号的每次调用按独立意图处理。消息去重范围为数据库入队。终端启动回执丢失时使用 `recover_launch`。
@@ -374,6 +375,17 @@ orch --as A use 1 basic/bug-fix '复现旧版本异常'
 orch --as A use 1 basic/investigation '调查历史格式'
 orch --as A stop 1 basic/investigation '格式已核实'
 ```
+
+在 Pack 的 `strategies/名称.md` 中写明工作组织偏好。例如，何时优先并行调查、怎样权衡交接成本与独立验证。要设置默认值，在用户 `ORCH_HOME/config.toml` 或项目 `.orchestrator/project.toml` 中加入以下配置。
+
+```toml
+[strategy]
+default = "basic/balanced"
+```
+
+新根目标优先采用项目设置，其次采用用户设置，缺省解析 `basic/balanced`，找不到同名资源时使用内置均衡策略。显式指定其他不存在的策略会导致创建失败。每个目标保存一个策略快照，后续修改 Pack 只影响新选择。新子目标继承委托时的父目标快照。旧版无快照目标使用内置均衡策略。
+
+MCP 的 `list_resources`、`inspect_resources`、`read_resource` 和 `explain_resource` 支持 `kind: "strategy"`。`get_context` 返回当前默认策略，认领回执和 `get_goal_resources` 返回实际策略。Owner 可以执行 `use_strategy({"id":"basic/balanced","reason":"兼顾交付时间和独立验证","operation_id":"pick-balanced-1"})` 切换策略，用 `update_plan` 说明分工决定。策略不授予启动权限。追踪页的目标详情展示策略与选用理由。
 
 `use` 和 MCP `use_playbook` 可同时选用多个方法。重复选用同一 ID 时更新该方法的快照和理由。用 `stop` 或 `stop_playbook` 停用指定 ID。停用后历史仍可查。MCP 的 `playbooks` 依选用顺序返回当前方法，兼容字段 `playbook` 返回最近选用且仍有效的一项。旧事件按当时的单方法语义重放。读取方法、跳过建议步骤均不改变验收条件。
 

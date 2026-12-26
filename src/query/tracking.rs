@@ -123,6 +123,8 @@ fn tree(tx: rusqlite::Transaction<'_>, project: Id, legacy: bool) -> Result<Valu
             let detail = view.detail(id)?;
             for key in [
                 "check",
+                "strategy",
+                "strategy_reason",
                 "plan",
                 "why",
                 "result",

@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 pub enum Kind {
     Role,
     Playbook,
+    Strategy,
     Policy,
     Lint,
     Skill,
@@ -18,6 +19,7 @@ impl Kind {
         match self {
             Self::Role => "role",
             Self::Playbook => "playbook",
+            Self::Strategy => "strategy",
             Self::Policy => "policy",
             Self::Lint => "lint",
             Self::Skill => "skill",

@@ -1,14 +1,17 @@
 # 资源维护
 
-先用 `list_packs` 查看两层来源，再用 `get_pack` 查询清单。用 `explain_resource` 核对 role、playbook、policy、skill 或 lint 的实际生效路径和哈希。自动发现用户与项目 packs 目录下的资源包。用宿主文件工具编辑用户授权的具体文件。
+先用 `list_packs` 查看两层来源，再用 `get_pack` 查询清单。用 `explain_resource` 核对 role、playbook、strategy、policy、skill 或 lint 的实际生效路径和哈希。自动发现用户与项目 packs 目录下的资源包。用宿主文件工具编辑用户授权的具体文件。
 
 | 相对路径 | 用途 |
 | --- | --- |
+| strategies/名称.md | 组织工作和决策取舍，正文说明判断依据 |
 | roles/名称.md | 角色职责 |
 | playbooks/名称.md | 建议流程，二级标题为节点 |
 | policies/名称.md | 行为规则 |
 | skills/名称/SKILL.md | 宿主原生技能，整个目录一起同步 |
 | lints/名称.toml | 受控入口的路径限制，可用 deny_write 数组 |
+
+策略默认值在项目 `.orchestrator/project.toml` 或用户 `ORCH_HOME/config.toml` 的 `[strategy]` 下设置 `default = "包名/策略名"`。项目设置优先，其次是用户设置，缺省采用 `basic/balanced`。用 `explain_resource` 核对来源，`get_context` 核对默认值，`get_goal_resources` 核对已有目标的独立快照。
 
 Markdown 可用 YAML 头部的 description 提供摘要。包内相对链接引用同包资源。用户包清单 [pack] 的 default_policies 数组列出本包默认启用的 Policy 短名，用户或项目配置的 [policies].disabled 用 包/名称 排除。项目同名资源覆盖用户版本。
 

@@ -139,6 +139,9 @@ pub(super) fn read_from(
     let ResourceRef { kind, id } = reference;
     let (source, pack_version, content) =
         resolver::resolve(db, sources, kind.as_str(), id, revision)?;
+    if kind == Kind::Strategy {
+        compiler::parse(&format!("strategy/{id}"), &content)?;
+    }
     Ok(Resource {
         source: Some(source),
         reference: id.to_owned(),

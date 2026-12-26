@@ -394,7 +394,7 @@ const states={
 const events={
  new:'创建目标',delegate:'委托子目标',claim:'认领目标',resume:'恢复参与',launch:'启动终端',plan:'更新计划',
  feedback:'补充反馈',reply:'答复反馈',submit:'提交验收',accept:'验收通过',reject:'退回修改',
- use:'选用方法',select:'选用方法',stop:'停用方法',pause:'暂停目标',continue:'继续工作',close:'关闭目标',inherit:'承接目标'
+ use:'选用方法',select:'选用方法',strategy:'切换策略',stop:'停用方法',pause:'暂停目标',continue:'继续工作',close:'关闭目标',inherit:'承接目标'
 };
 const colors=[['#6451c7','#e9e4ff'],['#b56924','#ffebd5'],['#0b8278','#d6f5ee'],['#3768c7','#e0ebff'],['#b54973','#fbe0ee']];
 const readOnlyDemo=location.protocol==='file:';
@@ -760,6 +760,7 @@ function detail(g){
   if(g.feedbackCount)body+=`<div class="callout"><h3>待答反馈 · ${g.feedbackCount}</h3>${Object.entries(g.feedback).map(([id,text])=>`<p>#${esc(id)}　${esc(text)}</p>`).join('')}</div>`;
   body+=block('验收条件',g.check)+block('委托原因',g.why)+block('当前计划',g.plan)+block('最近交付',g.result)+block('验证证据',g.evidence);
   if(g.pausedBy?.length)body+=block('暂停来源',g.pausedBy.map(n=>'G'+n).join('、'));
+  if(g.strategy)body+=block('工作策略',[g.strategy,g.strategy_reason].filter(Boolean).join(' · '));
   if(g.methods?.length)body+=block('已选方法',g.methods.join('、'));
   if(parent)body+='<h3>上级目标</h3>'+rowLink(parent);
   if(g.children.length)body+=`<h3>直属目标 · ${g.children.filter(c=>c.state==='done').length} / ${g.children.length} 完成</h3>`+g.children.map(c=>rowLink(c)).join('');

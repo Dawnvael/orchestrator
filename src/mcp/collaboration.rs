@@ -1,4 +1,5 @@
 use super::*;
+use crate::pack::Kind;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -66,12 +67,24 @@ impl Server {
         annotations(read_only_hint = false, open_world_hint = false)
     )]
     fn use_playbook(&self, Parameters(args): Parameters<Use>) -> CallToolResult {
+        self.select_resource(args, Kind::Playbook)
+    }
+
+    #[tool(
+        description = "为已认领的目标选用一个策略。id 为包名/策略名，记录理由和正文快照，后续委托继承。策略不授予权限。",
+        annotations(read_only_hint = false, open_world_hint = false)
+    )]
+    fn use_strategy(&self, Parameters(args): Parameters<Use>) -> CallToolResult {
+        self.select_resource(args, Kind::Strategy)
+    }
+
+    fn select_resource(&self, args: Use, kind: Kind) -> CallToolResult {
         self.query(|store| {
-            let receipt = workflow::select_playbook(
+            let receipt = workflow::select_resource(
                 store,
                 self.owner()?,
                 self.target(args.target)?,
-                &args.id,
+                kind.reference(&args.id),
                 &args.reason,
                 args.operation_id.as_deref(),
             )?;
@@ -91,7 +104,7 @@ impl Server {
     }
 
     #[tool(
-        description = "记录当前目标的方案。",
+        description = "记录当前目标的方案，包括分工决定与依据。",
         annotations(read_only_hint = false, open_world_hint = false)
     )]
     fn update_plan(&self, Parameters(args): Parameters<Plan>) -> CallToolResult {

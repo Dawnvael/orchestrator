@@ -5,6 +5,18 @@ use crate::{config::Layers, store};
 use anyhow::{Result, ensure};
 
 impl super::Resource {
+    pub fn balanced() -> Self {
+        let content = include_str!("../../orchestrator-packs/basic/strategies/balanced.md");
+        Self {
+            reference: "basic/balanced".into(),
+            source: Some("builtin".into()),
+            pack_version: env!("CARGO_PKG_VERSION").into(),
+            revision: None,
+            version: super::hash(content),
+            content: content.into(),
+        }
+    }
+
     pub fn validate_policy(&self) -> Result<()> {
         super::compiler::parse(&format!("policy/{}", self.reference), &self.content)?;
         ensure!(!self.content.trim().is_empty(), "规则正文为空");
@@ -13,6 +25,19 @@ impl super::Resource {
 }
 
 impl CatalogReader<'_> {
+    pub fn default_strategy(self) -> Result<super::Resource> {
+        let layers = Layers::load(&store::scope(self.0)?)?;
+        match layers
+            .project
+            .strategy
+            .default
+            .or(layers.user.strategy.default)
+        {
+            Some(id) => self.resolve(Kind::Strategy.reference(&id)),
+            None => self.resolve(Kind::Strategy.reference("basic/balanced")),
+        }
+    }
+
     pub fn context(self, host: Option<&str>) -> Result<ResourceContext> {
         let mut context = ResourceContext {
             rules: store::pinned_rules(self.0)?,

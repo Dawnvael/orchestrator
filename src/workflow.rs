@@ -14,6 +14,8 @@ pub struct Creation {
     pub enroll: bool,
     pub receipt: Receipt,
     pub claim_event: Option<Id>,
+    #[serde(default)]
+    pub strategy: Option<Strategy>,
     pub context: crate::context::ProjectContext,
 }
 
@@ -70,6 +72,7 @@ pub fn create_goal(
             };
             Ok(Creation {
                 enroll: claim_event.is_some(),
+                strategy: tx.read_goal(receipt.target)?.strategy,
                 receipt,
                 claim_event,
                 context,
@@ -131,34 +134,47 @@ fn participation_in(
 
 /// Fingerprint the user's selection before resolving mutable pack files.
 /// A retry after a pack edit still refers to the original committed snapshot.
-pub fn select_playbook(
+pub fn select_resource(
     store: &mut Store,
     actor: &Actor,
     target: Id,
-    id: &str,
+    reference: pack::ResourceRef<'_>,
     reason: &str,
     operation_id: Option<&str>,
 ) -> Result<Receipt> {
+    let action = match reference.kind {
+        pack::Kind::Strategy => "strategy",
+        pack::Kind::Playbook => "select",
+        _ => anyhow::bail!("只能选用策略或方法"),
+    };
     store.project_write(None, |tx| {
         store::once(
             tx,
             actor,
             operation_id,
-            &("select", target, id, reason),
+            &(action, target, reference.id, reason),
             || {
-                let resource =
-                    pack::CatalogReader::new(tx).resolve(pack::Kind::Playbook.reference(id))?;
-                let method = Method::selected(resource, reason.to_owned());
+                let resource = pack::CatalogReader::new(tx).resolve(reference)?;
+                let fact = if reference.kind == pack::Kind::Strategy {
+                    Fact::Strategy(Strategy {
+                        resource,
+                        reason: reason.to_owned(),
+                    })
+                } else {
+                    Fact::Select(Method::selected(resource, reason.to_owned()))
+                };
                 let mut receipt = store::apply_change(
                     tx,
                     actor,
                     Change {
                         target,
-                        fact: Fact::Select(method),
+                        fact,
                         notify: false,
                     },
                 )?;
-                receipt.action = "use".into();
+                if reference.kind == pack::Kind::Playbook {
+                    receipt.action = "use".into();
+                }
                 Ok(receipt)
             },
         )
