@@ -25,21 +25,27 @@ impl DocumentKind {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct List {
+    /// 按用途选择 role 角色、playbook 方法、strategy 策略或 policy 行为规则。
     kind: DocumentKind,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Inspect {
+    /// 所有待比较资源共用的类型。
     kind: DocumentKind,
+    /// 同类型资源 ID 列表，顺序与返回结果一致。
     ids: Vec<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Read {
+    /// 与查询候选时相同的资源类型。
     kind: DocumentKind,
+    /// list_resources 返回的包名/资源名。
     id: String,
+    /// 章节标题或 inspect_resources 中从 1 开始的编号字符串，省略时读取全文。
     section: Option<String>,
 }
 
@@ -74,7 +80,7 @@ impl Server {
 #[tool_router(router = resource_tools, vis="pub(super)")]
 impl Server {
     #[tool(
-        description = "列出已启用包中的角色、方法、策略或规则候选，返回 ID、来源、版本和摘要。",
+        description = "选择角色、方法、策略或查找行为规则时，按类型列出已启用的候选 ID、来源、版本和摘要。多项相近时可用 inspect_resources 比较。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn list_resources(&self, Parameters(args): Parameters<List>) -> CallToolResult {
@@ -101,7 +107,7 @@ impl Server {
     }
 
     #[tool(
-        description = "按 ID 顺序批量比较候选的章节目录和摘要。",
+        description = "已有多个同类候选时，按传入的 ID 顺序比较摘要和章节目录，再用 read_resource 读取相关章节。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn inspect_resources(&self, Parameters(args): Parameters<Inspect>) -> CallToolResult {
@@ -124,7 +130,7 @@ impl Server {
     }
 
     #[tool(
-        description = "读取包名/资源名的 Markdown。section 可选标题或从 1 开始的编号字符串。",
+        description = "需要方法步骤、角色职责、策略或规则原文时，按资源 ID 读取当前 Markdown 正文或指定章节。核对目标选用时的版本用 get_goal_resources。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn read_resource(&self, Parameters(args): Parameters<Read>) -> CallToolResult {
@@ -145,7 +151,7 @@ impl Server {
     }
 
     #[tool(
-        description = "读取项目当前的 默认策略、Policy 和 Lint 配置快照。已运行会话的实际保护范围取决于启动方式和启动时的配置。",
+        description = "开始工作、登记项目或规则变更后，核对当前默认策略、Policy 和 Lint。已有目标的策略见 get_goal_resources，运行中的保护范围取决于启动配置。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_context(&self) -> CallToolResult {

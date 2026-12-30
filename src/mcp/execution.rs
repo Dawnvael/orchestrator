@@ -3,15 +3,20 @@ use crate::herdr;
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Bind {
+    /// 本人要绑定的目标编号。
     target: Id,
+    /// 当前 Herdr 实例中的现有终端地址，例如 t3。
     address: String,
+    /// 首次认领时可选角色 ID，恢复时沿用原角色。
     role: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Notify {
+    /// 接收提醒的目标编号。
     target: Option<Id>,
+    /// 仅在用户明确要求代办提醒时设为 true。
     #[serde(default)]
     as_user: bool,
     /// 同一次提醒重试时复用。
@@ -40,7 +45,7 @@ struct Launch {
 #[tool_router(router = execution_tools, vis="pub(super)")]
 impl Server {
     #[tool(
-        description = "核实 launch_agent 启动结果，查看目标及直属子 Agent 的终端、状态和宿主报告。live 表示终端在线，done 表示当前轮次结束，交付与验收看 get_goal。",
+        description = "启动后、等待下级或排查停滞时，查看目标及直属下级的终端和宿主报告。live 表示终端在线，done 表示本轮结束，交付与验收看 get_goal。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_runtime(&self, Parameters(args): Parameters<Target>) -> CallToolResult {
@@ -53,7 +58,7 @@ impl Server {
     }
 
     #[tool(
-        description = "为 launch_agent 选择已安装的 Agent 宿主（codex 或 claude），查看本机安装状态和能力。console 仅供人工练习。",
+        description = "准备启动托管 Agent 时，检查本机已安装的 codex、claude 及其能力，供 launch_agent 选择 host。console 仅供人工练习。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn list_hosts(&self) -> CallToolResult {
@@ -61,7 +66,7 @@ impl Server {
     }
 
     #[tool(
-        description = "查询本人目标的托管工作区、临时目录和历次运行路径。",
+        description = "查找临时材料、核对工作目录或追溯重启前的运行配置时，读取有完整访问权的目标工作区和历次运行路径。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_workspace(&self, Parameters(args): Parameters<Target>) -> CallToolResult {
@@ -74,7 +79,7 @@ impl Server {
     }
 
     #[tool(
-        description = "通过 herdr-core 启动或恢复托管 Agent。获准协作时传 delegate 返回的子目标 target 和已安装的 host。用 get_runtime 核实现场，回执不明先 recover_launch。",
+        description = "获准后通过 herdr-core 启动托管 Agent。启动下级传 delegate 返回的子目标 target。原托管终端已退出时可用 restart 恢复。用 get_runtime 核实，回执不明先 recover_launch。",
         annotations(read_only_hint = false, open_world_hint = true)
     )]
     fn launch_agent(&self, Parameters(args): Parameters<Launch>) -> CallToolResult {
@@ -111,7 +116,9 @@ impl Server {
         })
     }
 
-    #[tool(description = "核实启动回执丢失的目标，恢复对应终端绑定，避免重复启动。")]
+    #[tool(
+        description = "启动回执丢失或出现 LAUNCH_PENDING 时，按启动标识核实终端。找到时补齐绑定，确认未启动时释放预留，再用 get_goal 判断下一步。"
+    )]
     fn recover_launch(&self, Parameters(args): Parameters<Target>) -> CallToolResult {
         self.query(|store| {
             let target = self.target(args.target)?;
@@ -120,7 +127,9 @@ impl Server {
         })
     }
 
-    #[tool(description = "提醒已有目标的负责人查看工作记录，等待终端空闲时投递。")]
+    #[tool(
+        description = "已有记录需要负责人关注时，排队提醒其在终端空闲后查看。需要传递新内容用 send_message，记录用户意见用 feedback。"
+    )]
     fn notify_agent(&self, Parameters(args): Parameters<Notify>) -> CallToolResult {
         self.query(|store| {
             let target = self.target(args.target)?;
@@ -134,7 +143,9 @@ impl Server {
         })
     }
 
-    #[tool(description = "经授权将本地现有终端绑定到本人目标。")]
+    #[tool(
+        description = "经授权将已有 Herdr 终端关联到本人目标，用于首次认领或重新绑定外部现场。新建托管终端用 launch_agent。"
+    )]
     fn bind_terminal(&self, Parameters(args): Parameters<Bind>) -> CallToolResult {
         self.query(|store| {
             let actor = self.participant_for(store, args.target)?;
@@ -146,7 +157,7 @@ impl Server {
     }
 
     #[tool(
-        description = "仅按需读取有完整访问权的目标最近 50 行终端输出。",
+        description = "终端启动停滞、等待交互或宿主报告不足时，按需读取已绑定终端最近 50 行输出。仅限有完整访问权的目标。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn read_terminal(&self, Parameters(args): Parameters<Target>) -> CallToolResult {

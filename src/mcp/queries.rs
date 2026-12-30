@@ -3,6 +3,7 @@ use super::*;
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Tree {
+    /// 可信交互会话中，用户明确要求查看项目全貌时设为 true。
     #[serde(default)]
     as_user: bool,
 }
@@ -10,7 +11,9 @@ struct Tree {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct History {
+    /// 目标编号，省略时使用当前参与的目标。
     target: Option<Id>,
+    /// 仅按用户明确要求以用户身份查询。
     #[serde(default)]
     as_user: bool,
     /// 从该事件编号之后读取。
@@ -32,10 +35,12 @@ enum Include {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct GoalQuery {
+    /// 仅按用户明确要求以用户身份查询。
     #[serde(default)]
     as_user: bool,
     /// 省略时优先使用当前目标、已核实的终端绑定或唯一未结束的本人目标。
     target: Option<Id>,
+    /// runtime 为终端现场，resources 为选用快照，workspace 为运行目录，history 为最近 30 条事件摘要。
     #[serde(default)]
     include: Vec<Include>,
 }
@@ -47,7 +52,7 @@ fn resources(goal: &crate::work::Goal) -> Value {
 #[tool_router(router = query_tools, vis="pub(super)")]
 impl Server {
     #[tool(
-        description = "查看目标树、当前身份和托管目标编号。",
+        description = "查进展、寻找已有工作或有多个候选目标时，查看可见目标的层级、负责人、暂停来源和待答反馈数。选定编号后用 get_goal 查看详情。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_tree(&self, Parameters(args): Parameters<Tree>) -> CallToolResult {
@@ -76,7 +81,7 @@ impl Server {
     }
 
     #[tool(
-        description = "读取目标和接续建议。继续工作时 include 传入 runtime，按需加 resources、workspace、history（最近 30 条）。建议只供判断，执行需核实授权。",
+        description = "接手、继续或复查时，核对交付要求、计划、证据、有效请求和接续建议。继续时 include 加 runtime 核实现场，按需附加资源、工作区或最近历史。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_goal(&self, Parameters(args): Parameters<GoalQuery>) -> CallToolResult {
@@ -138,7 +143,7 @@ impl Server {
     }
 
     #[tool(
-        description = "查看历史、退回依据与验收结论。",
+        description = "追溯某个目标的工作分析、分工、反馈、退回原因或验收依据时，按事件顺序读取完整历史。支持 after 和 limit 分页，需完整访问权。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_history(&self, Parameters(args): Parameters<History>) -> CallToolResult {
@@ -151,7 +156,7 @@ impl Server {
     }
 
     #[tool(
-        description = "读取目标实际选用的策略、角色和方法快照，适合中断后恢复。",
+        description = "恢复工作或发现 Pack 已变更时，读取该目标实际选用的策略、角色和方法原文快照。查询新目标的默认策略用 get_context。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_goal_resources(&self, Parameters(args): Parameters<Target>) -> CallToolResult {

@@ -12,7 +12,7 @@ use crate::pack::ResourceContext;
 pub(crate) use crate::pack::{ActiveLint, ProjectContext};
 use std::path::PathBuf;
 
-pub(crate) const DELEGATION: &str = "接手目标、完成探索或调整计划时，依据目标策略主动评估分工和独立复查机会。策略不授予权限。获准安排其他 Agent（含并行调研、下级再委托）时，统一由 herdr-core 启动和管理。\
+pub(crate) const DELEGATION: &str = "已认领目标跨模块、范围扩大或受阻时，可用 analyze_work 梳理工作。依据目标策略和实际授权决定是否分工或独立复查。获准安排其他 Agent（含并行调研、下级再委托）时，统一由 herdr-core 启动和管理。\
     用 list_hosts 核对宿主，逐项 delegate 创建直属子目标。用 get_goal 核对子目标的 continuation，需启动时调用 launch_agent，target 传子目标编号。\
     用 get_runtime 核实现场。启动回执不明先 recover_launch，受阻时保留子目标并报告。禁止改用宿主原生子 Agent 或自行拉起其他 Agent。";
 

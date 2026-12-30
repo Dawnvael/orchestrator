@@ -1,5 +1,16 @@
 use super::*;
 
+#[derive(Debug, Serialize, Deserialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct WorkItem {
+    /// 可分别检查的成果，例如旧数据兼容性结论或跨平台回归结果。
+    pub result: String,
+    /// 能确认该结果的样例、命令或观察依据。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Fact {
@@ -50,6 +61,16 @@ pub enum Fact {
     Stop {
         path: String,
         reason: String,
+    },
+    Analysis {
+        scope: String,
+        work_items: Vec<WorkItem>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dependencies: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uncertainties: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opportunities: Option<String>,
     },
     Plan {
         text: String,
@@ -107,6 +128,19 @@ impl Fact {
                 Ok(())
             }
             Self::Claim(s) | Self::Resume(s) => required(&[&s.session]),
+            Self::Analysis {
+                scope, work_items, ..
+            } => {
+                required(&[scope])?;
+                ensure!(!work_items.is_empty(), "请列出至少一项实际工作");
+                for item in work_items {
+                    required(&[&item.result])?;
+                    if let Some(check) = &item.check {
+                        required(&[check])?;
+                    }
+                }
+                Ok(())
+            }
             Self::Plan { text } | Self::Feedback { text } | Self::Reply { text, .. } => {
                 required(&[text])
             }

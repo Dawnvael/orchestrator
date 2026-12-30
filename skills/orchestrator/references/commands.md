@@ -18,6 +18,7 @@
 - 继续前用 `get_goal({"include":["runtime"]})` 核对 `phase`、`paused_by`、`continuation`。可再附加 `history`、`resources`、`workspace`。用户要查看现场时可提供 `tracking_url`。中断后用 `resume` 恢复同一承担者的手动会话。一个交互会话固定一名承担者，多目标操作显式传 target。用 `get_history` 核对历史，用 `get_runtime` 核实终端。需要绑定现有终端时用 `bind_terminal`。
 - 用 `get_goal_resources` 核对 `strategy` 的正文、来源、版本和理由。用 `list_resources({"kind":"strategy"})` 发现策略，按需比较、读取。已认领的 Owner 可用 `use_strategy({"id":"basic/balanced","reason":"按用户要求兼顾速度和独立验证","operation_id":"strategy-01"})` 切换，再读取快照。每个目标采用一个策略。新子目标继承委托时的快照，已有子目标沿用原策略。
 - 用 `use_playbook` 保存选用理由和快照，`update_plan` 记录方案，`stop_playbook` 停用某项方法。计划变更不能改变验收条件。
+- 工作范围难以判断时，可用 `analyze_work({"scope":"增加 Windows 支持，涉及安装与终端运行","work_items":[{"result":"安装与升级兼容","check":"在干净环境安装后升级"},{"result":"托管终端可恢复"}],"opportunities":"安装验证可独立准备","operation_id":"windows-scope-1"})`。分析写入历史，`get_history` 可查明细。按回执中的 `strategy` 决定组织方式。
 
 ## 协作与交付
 

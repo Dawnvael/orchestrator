@@ -197,6 +197,61 @@ fn progressive_disclosure_and_live_updates() {
 }
 
 #[test]
+fn optional_analysis_records_scope_and_replays_the_original_strategy() {
+    let p = Project::new();
+    let mut owner = Client::start(p.orch(&["mcp", "--interactive"]));
+    let created = owner.call(
+        "start_goal",
+        json!({"goal":{"owner":"A","title":"Windows","check":"install and restart"},"session":"main"}),
+    );
+    owner.call("update_plan", json!({"text":"check platform support"}));
+    let input = json!({
+        "scope":"installer and terminal",
+        "work_items":[{"result":"installer","check":"fresh install"},{"result":"restart"}],
+        "opportunities":"prepare an independent fixture",
+        "operation_id":"scope-1"
+    });
+    let mut other = Client::connect(&p, "B");
+    let mut unauthorized = input.clone();
+    unauthorized["target"] = json!(1);
+    other.denied("analyze_work", unauthorized);
+    owner.denied("analyze_work", json!({"scope":"x","work_items":[]}));
+    owner.denied(
+        "analyze_work",
+        json!({"scope":"x","work_items":[{"result":" "}]}),
+    );
+
+    let receipt = owner.call("analyze_work", input.clone());
+    assert_eq!(receipt["action"], "analysis");
+    assert_eq!(receipt["strategy"], created["strategy"]);
+    owner.call(
+        "use_strategy",
+        json!({"id":"basic/balanced","reason":"reconsider"}),
+    );
+    assert_eq!(owner.call("analyze_work", input), receipt);
+    let history = owner.call("get_history", json!({}));
+    assert_eq!(
+        history.to_string().matches("independent fixture").count(),
+        1
+    );
+    let detail = owner.call("get_goal", json!({"include":["history"]}));
+    assert!(
+        detail["history"]
+            .to_string()
+            .contains("installer and terminal")
+    );
+    assert_eq!(detail["plan"], "check platform support");
+    assert_eq!(detail["children"], json!([]));
+    let revised = owner.call(
+        "analyze_work",
+        json!({"scope":"remaining work","work_items":[{"result":"restart"}]}),
+    );
+    assert_eq!(revised["strategy"]["reason"], "reconsider");
+    assert_ne!(revised["event"], receipt["event"]);
+    owner.call("submit", json!({"result":"ok","evidence":"verified"}));
+}
+
+#[test]
 fn work_lifecycle() {
     let project = Project::new();
     let mut user = Client::connect(&project, "user");

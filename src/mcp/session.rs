@@ -6,7 +6,7 @@ use crate::{herdr, project};
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Register {
-    /// Absolute workspace root. Defaults to the verified caller directory.
+    /// 项目根目录的绝对路径，默认使用已核实的当前工作目录。
     root: Option<PathBuf>,
 }
 
@@ -63,6 +63,7 @@ impl Server {
                 "claim_goal",
                 "resume",
                 "bind_terminal",
+                "analyze_work",
                 "update_plan",
                 "delegate",
                 "reply",
@@ -219,6 +220,7 @@ impl Server {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Restore {
+    /// 原会话参与的目标编号。
     target: Id,
     /// 上次 get_session 返回的参与事件编号，需与目标当前的认领或恢复记录匹配。
     participation_id: Id,
@@ -227,7 +229,7 @@ struct Restore {
 #[tool_router(router = session_tools)]
 impl Server {
     #[tool(
-        description = "首先核对会话、项目、身份及多 Agent 调度流程。首次登记或认领后重新核对 capabilities，托管 Agent 沿用绑定身份。",
+        description = "开始处理 Orchestrator 工作或重连时，核对目录、项目、身份、当前目标和可用权限。登记项目或认领后可再次检查 capabilities。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_session(&self) -> CallToolResult {
@@ -235,7 +237,7 @@ impl Server {
     }
 
     #[tool(
-        description = "查询用户工作库已登记的项目，不改变本会话。",
+        description = "需要确认工作属于哪个项目时，列出已登记项目，按根目录核对项目编号。当前连接的绑定信息见 get_session。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn list_projects(&self) -> CallToolResult {
@@ -246,7 +248,7 @@ impl Server {
     }
 
     #[tool(
-        description = "根据用户决定将未登记会话绑定至核实过的项目根目录，已绑定的会话不能切换。"
+        description = "用户决定追踪且项目根目录与当前目录不同时，登记并绑定核实过的根目录。已绑定其他项目时另开会话。登记后用 get_context 读取项目规则。"
     )]
     fn register_project(&self, Parameters(args): Parameters<Register>) -> CallToolResult {
         self.with_store(|store| {
@@ -263,7 +265,7 @@ impl Server {
     }
 
     #[tool(
-        description = "可信交互会话重连后，按目标和参与事件编号恢复本次身份。沿用原有业务记录。"
+        description = "服务重启或交互连接刷新后，凭原 target 和 participation_id 重新关联同一次参与。需要原承担者和终端匹配。换手动会话继续工作用 resume。"
     )]
     fn restore_participation(&self, Parameters(args): Parameters<Restore>) -> CallToolResult {
         self.query(|store| {

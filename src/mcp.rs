@@ -54,6 +54,7 @@ struct Target {
     /// 可信用户明确要求读取全项目或代办时设为 true。
     #[serde(default)]
     as_user: bool,
+    /// 目标编号，省略时使用当前参与的目标。
     target: Option<Id>,
 }
 
@@ -125,6 +126,12 @@ impl Server {
 fn receipt_value(receipt: Receipt) -> Value {
     let mut value =
         json!({"target":receipt.target, "event":receipt.event, "action":receipt.action});
+    if let Some(strategy) = receipt.strategy {
+        value["strategy"] = json!(strategy);
+        value["guidance"] = json!(
+            "结合本次分析、目标策略和实际授权决定组织方式。可自行推进，用 update_plan 记录安排，或用 delegate 委托独立成果。"
+        );
+    }
     if receipt.action == "delegate" {
         // Replayed receipts can refer to a child that has since started or finished.
         value["next_action"] = json!({

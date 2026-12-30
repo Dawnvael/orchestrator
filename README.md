@@ -336,6 +336,7 @@ A 可以通过 `claim_goal` 认领，传入会话说明 `session` 和可选 `rol
 | `validate_pack`、`diff_pack`、`refresh_pack`、`sync_skills` | 校验与同步，修改用户层显式传 `user: true` |
 | `get_tree`、`get_goal`、`get_history`、`get_goal_resources` | 按身份读取目标树、工作现场、历史、固定快照 |
 | `get_context` | 当前项目的默认策略、Policy、Lint 和适用路径 |
+| `analyze_work` | 已认领的 Owner 按需记录范围、工作项、依赖和独立验证机会，返回目标策略快照。用 `get_history` 查阅分析明细 |
 | `use_strategy` | 已认领的 Owner 切换本目标的工作策略，记录快照和理由 |
 | `list_resources`、`inspect_resources`、`read_resource` | 按需发现、比较和读取 Role、Playbook、Strategy、Policy |
 | `get_runtime` | 批量读取指定目标和直属子目标的 Herdr 运行状态 |
@@ -386,6 +387,8 @@ default = "basic/balanced"
 新根目标优先采用项目设置，其次采用用户设置，缺省解析 `basic/balanced`，找不到同名资源时使用内置均衡策略。显式指定其他不存在的策略会导致创建失败。每个目标保存一个策略快照，后续修改 Pack 只影响新选择。新子目标继承委托时的父目标快照。旧版无快照目标使用内置均衡策略。
 
 MCP 的 `list_resources`、`inspect_resources`、`read_resource` 和 `explain_resource` 支持 `kind: "strategy"`。`get_context` 返回当前默认策略，认领回执和 `get_goal_resources` 返回实际策略。Owner 可以执行 `use_strategy({"id":"basic/balanced","reason":"兼顾交付时间和独立验证","operation_id":"pick-balanced-1"})` 切换策略，用 `update_plan` 说明分工决定。策略不授予启动权限。追踪页的目标详情展示策略与选用理由。
+
+例如「增加 Windows 支持」可能同时涉及安装、权限和终端恢复。初步探索后或范围扩大时，Owner 可用 [`analyze_work`](skills/orchestrator/references/commands.md#建立和接手) 记录可分别检查的成果，结合回执中的目标策略决定自行推进、分阶段处理或委托。分析是可选的历史记录。确定计划用 `update_plan`，实际委托用 `delegate`。日常问答、进度查询和明确的小改动通常可跳过分析。
 
 `use` 和 MCP `use_playbook` 可同时选用多个方法。重复选用同一 ID 时更新该方法的快照和理由。用 `stop` 或 `stop_playbook` 停用指定 ID。停用后历史仍可查。MCP 的 `playbooks` 依选用顺序返回当前方法，兼容字段 `playbook` 返回最近选用且仍有效的一项。旧事件按当时的单方法语义重放。读取方法、跳过建议步骤均不改变验收条件。
 

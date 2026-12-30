@@ -109,7 +109,8 @@ pub fn history(db: &Connection, target: Option<Id>, before: Id, all: bool) -> Re
             "SELECT target,id,stamp,actor,action,
             coalesce(json_extract(body,'$.text'),json_extract(body,'$.result'),
                      json_extract(body,'$.reason'),json_extract(body,'$.title'),
-                     json_extract(body,'$.session'),json_extract(body,'$.path'))
+                     json_extract(body,'$.session'),json_extract(body,'$.path'),
+                     json_extract(body,'$.scope'))
          FROM events WHERE {predicate} AND id<?2 ORDER BY id DESC LIMIT ?3"
         ),
         target,

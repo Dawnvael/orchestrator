@@ -3,7 +3,7 @@ pub mod control;
 mod fact;
 mod rules;
 
-pub use fact::Fact;
+pub use fact::{Fact, WorkItem};
 pub use rules::{Actor, Change, Decision, GoalReader, validate_participation};
 
 use anyhow::{Context, Result, ensure};
@@ -19,6 +19,8 @@ pub struct Receipt {
     pub event: Id,
     pub action: String,
     pub recipient: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<Strategy>,
 }
 
 pub(crate) use crate::pack::Resource;
@@ -347,6 +349,8 @@ impl Goal {
                 }
             }
             Fact::Strategy(strategy) => self.strategy = Some(strategy),
+            // Analysis is historical context. Only an explicit plan changes the current plan.
+            Fact::Analysis { .. } => {}
             Fact::Plan { text } => self.plan = text,
             Fact::Use(method) => {
                 self.previous.clear();

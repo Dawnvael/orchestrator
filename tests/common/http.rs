@@ -147,7 +147,25 @@ fn shared_http_isolates_projects_and_callers() {
     super::mcp::assert_dispatch_instructions(&init);
     let tools = service.rpc(&user, "tools/list", json!({}), 200);
     let routes = tools["tools"].as_array().unwrap();
-    assert_eq!(routes.len(), 49);
+    assert_eq!(routes.len(), 50);
+    for tool in routes {
+        assert!(
+            tool["description"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "{}",
+            tool["name"]
+        );
+    }
+    let analysis = routes
+        .iter()
+        .find(|tool| tool["name"] == "analyze_work")
+        .unwrap();
+    assert_eq!(analysis["annotations"]["readOnlyHint"], false);
+    assert_eq!(
+        analysis["inputSchema"]["required"],
+        json!(["scope", "work_items"])
+    );
     assert!(routes.iter().any(|tool| tool["name"] == "use_strategy"));
     for index in 1..=10 {
         service.start_goal(&format!("app{index}"));

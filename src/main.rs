@@ -543,6 +543,7 @@ fn mutate(store: &mut Store, actor: &Actor, cmd: Command) -> Result<()> {
         event,
         action,
         recipient,
+        ..
     } = record(
         store,
         actor,

@@ -286,6 +286,8 @@ pub(crate) fn apply_change(
         recipient,
     } = change.decide(tx, actor)?;
     check_resources(tx, target, &fact)?;
+    // Include the target's strategy in the original receipt, even on retry after a switch.
+    let strategy = matches!(fact, Fact::Analysis { .. }).then(|| current.effective_strategy());
     let (event, action) = append_to(tx, &actor.name, target, current, fact)?;
     if let Some(dest) = recipient.filter(|id| *id != 0) {
         enqueue(tx, dest, None, Some(event))?;
@@ -295,6 +297,7 @@ pub(crate) fn apply_change(
         event,
         action,
         recipient,
+        strategy,
     })
 }
 
