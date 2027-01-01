@@ -1,6 +1,10 @@
 # Rust build output and temporary integration-test projects
 /target/
 /orch-??????/
+/web/node_modules/
+/web/dist/
+/web/test-results/
+/web/playwright-report/
 
 # Local work history, terminal tickets and generated workspaces
 .orchestrator/*

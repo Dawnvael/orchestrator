@@ -1,0 +1,381 @@
+.graph .react-flow {
+  --xy-edge-stroke: #c0c3c5;
+  --xy-edge-stroke-width: 1.65;
+}
+.graph .react-flow__edge.highlight {
+  --xy-edge-stroke: #f2793d;
+  --xy-edge-stroke-width: 2;
+}
+.node {
+  pointer-events: auto;
+  position: relative;
+  height: 100%;
+  border: 1.35px solid #dddeda;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow:
+    0 3px 7px #29281706,
+    0 1px 2px #29281708;
+  transition:
+    box-shadow 0.15s,
+    border-color 0.15s;
+}
+.node:hover,
+.node.selected {
+  border-color: #f27b44;
+  box-shadow:
+    0 0 0 3px #f071301a,
+    0 4px 12px #2928170d;
+}
+.node.changed {
+  outline: 2px solid #80a3e1;
+  outline-offset: 3px;
+}
+.node-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: left;
+  height: 100%;
+  width: 100%;
+  padding: 13px 16px;
+  border-radius: inherit;
+}
+.node-body strong {
+  font-size: 15px;
+  font-weight: 620;
+  letter-spacing: -0.16px;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.goal-id {
+  font-size: 12px;
+  letter-spacing: 0.1px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: #787c80;
+  white-space: nowrap;
+}
+.compact .node-body {
+  justify-content: center;
+}
+.compact .node-body strong {
+  font-size: 31px;
+  line-height: 1.3;
+}
+.node-foot {
+  border-top: 1px solid #eeefed;
+  padding-top: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+.root-node {
+  color: #fff;
+  background: #282a2d;
+  border-color: #282a2d;
+  box-shadow: 0 5px 12px #1e222416;
+}
+.root-node .goal-id {
+  color: #d2d3d6;
+}
+.root-node .node-foot {
+  border-color: #414346;
+}
+.root-node .signal {
+  color: #d0d3d4;
+}
+.root-node .signal.running {
+  color: #82dabc;
+}
+.root-node .signal.warning {
+  color: #ffb395;
+}
+.root-node .badge {
+  background: #ffffff17;
+  color: #f2f3f4;
+}
+.root-node .badge.active {
+  color: #ffad82;
+  background: #ff80361f;
+}
+.node .react-flow__handle {
+  pointer-events: none;
+  min-width: 7px;
+  min-height: 7px;
+  background: #bfc2c4;
+  border-radius: 50%;
+  border: 1px solid white;
+}
+.branch {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  right: 0;
+  transform: translate(50%, -50%);
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #d8d9d7;
+  background: white;
+  box-shadow: 0 1px 2px #0001;
+  color: #636567;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 610;
+}
+.branch:hover {
+  background: #fff1e9;
+  color: #eb6731;
+  border-color: #e98559;
+}
+.branch svg.lucide {
+  width: 13px;
+  stroke-width: 2;
+}
+.vertical .branch {
+  top: auto;
+  right: 50%;
+  bottom: 0;
+  transform: translate(50%, 50%);
+}
+.outline-node .branch {
+  right: 100%;
+  bottom: 50%;
+}
+.agent,
+.signal,
+.signal > span,
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.agent {
+  font-size: 12px;
+  font-weight: 530;
+  min-width: 0;
+}
+.signal {
+  font-size: 11px;
+  color: #777b80;
+  white-space: nowrap;
+  gap: 4px;
+}
+.signal > span {
+  color: #d3612f;
+  gap: 2px;
+}
+.signal.running {
+  color: #198262;
+}
+.signal.warning {
+  color: #c34d2d;
+}
+.signal svg.lucide {
+  height: 14px;
+  width: 14px;
+}
+.badge {
+  font-size: 11px;
+  white-space: nowrap;
+  font-weight: 550;
+  color: #666d76;
+  background: #f1f2f4;
+  padding: 3px 7px;
+  line-height: 1.35;
+  border-radius: 6px;
+  gap: 4px;
+}
+.badge svg.lucide {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.4;
+}
+.badge.active {
+  color: #bc4b16;
+  background: #fff0e7;
+}
+.badge.done {
+  color: #137656;
+  background: #e6f7ef;
+}
+.badge.review {
+  color: #7645b2;
+  background: #f3edff;
+}
+.badge.paused {
+  color: #946410;
+  background: #fff5df;
+}
+.bot {
+  background: var(--bot-bg);
+  color: var(--bot-ink);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+}
+.bot i {
+  display: block;
+  width: 15px;
+  height: 11px;
+  background: currentColor;
+  border-radius: 5px 5px 4px 4px;
+  position: relative;
+  margin-top: 2px;
+}
+.bot i::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  background: #fff;
+  width: 2px;
+  height: 4px;
+  border-radius: 1px;
+  box-shadow: 5px 0 white;
+}
+.bot i::after {
+  content: '';
+  position: absolute;
+  width: 3px;
+  top: -3px;
+  left: 6px;
+  height: 4px;
+  background: currentColor;
+  border-radius: 2px;
+}
+.violet {
+  --bot-bg: #e9e3fb;
+  --bot-ink: #7962b9;
+}
+.sky {
+  --bot-bg: #e0ecfd;
+  --bot-ink: #4478b8;
+}
+.rose {
+  --bot-bg: #fbe2ec;
+  --bot-ink: #c46288;
+}
+.teal {
+  --bot-bg: #d6f0f2;
+  --bot-ink: #378a94;
+}
+.amber {
+  --bot-bg: #fbeac7;
+  --bot-ink: #c18d26;
+}
+.indigo {
+  --bot-bg: #e3e7ff;
+  --bot-ink: #6568bc;
+}
+.coral {
+  --bot-bg: #ffe1cf;
+  --bot-ink: #da7441;
+}
+.mint {
+  --bot-bg: #d9f4e4;
+  --bot-ink: #30956a;
+}
+.zoom {
+  position: absolute;
+  bottom: 22px;
+  left: 24px;
+  padding: 3px;
+  display: flex;
+  align-items: stretch;
+  z-index: 6;
+}
+.zoom .separator {
+  width: 1px;
+  background: #e4e4e3;
+  margin: 6px 4px;
+}
+.graph .react-flow__minimap {
+  border: 1px solid #dfe0de;
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 22px;
+  box-shadow: 0 2px 4px #1111;
+}
+.graph .react-flow__attribution {
+  background: none;
+  font-size: 9px;
+  color: #888;
+  margin-right: 5px;
+}
+@media (max-width: 829px) {
+  .zoom {
+    left: 50%;
+    transform: translateX(-50%);
+  }
+}
+.list-wrap {
+  overflow: auto;
+  flex: 1;
+}
+.goal-list {
+  width: 100%;
+  text-align: left;
+  font-size: 13px;
+  border-collapse: separate;
+  border-spacing: 0;
+  white-space: nowrap;
+}
+.goal-list th,
+.goal-list td {
+  padding: 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+.goal-list th {
+  background: #f8f8f7;
+  position: sticky;
+  top: 0;
+  color: #696c70;
+  font-weight: 500;
+}
+.goal-list td:first-child {
+  min-width: 320px;
+  width: 46%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+.goal-list th:first-child,
+.goal-list td:first-child {
+  padding-left: 24px;
+}
+.goal-list td:last-child {
+  color: #787b7d;
+  font-size: 12px;
+}
+.goal-list tr:hover {
+  background: #fafafa;
+}
+.goal-list .changed {
+  background: #f0f6ff;
+}
+.goal-list td button:hover {
+  color: #c15020;
+}
+.goal-list .agent {
+  max-width: 144px;
+}
+@media (max-width: 620px) {
+  .goal-list td:first-child {
+    min-width: 210px;
+    padding-left: 2px;
+  }
+  .goal-list th:first-child {
+    padding-left: 12px;
+  }
+}

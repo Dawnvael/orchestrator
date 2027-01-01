@@ -2,7 +2,7 @@
 
 在用户指定的本机安装。先核实宿主、路径和用户授权，使用可信的本地会话。
 
-1. 用 `orch --version` 和 `orch install --help` 确认当前程序支持全局入口。需要从源码构建时，在仓库运行 `cargo build --release --locked`，核对 `target/release/orch` 可在宿主的 PATH 中找到。长期使用时选用稳定的可执行文件路径。
+1. 用 `orch --version` 和 `orch install --help` 确认当前程序支持全局入口。从源码构建时，按[构建说明](../README.md#立即试用)准备 Node.js 和 pnpm，在仓库根目录依次运行 `pnpm --dir web install --frozen-lockfile`、`pnpm --dir web build` 和 `cargo build --release --locked`，核对 `target/release/orch` 可在宿主的 PATH 中找到。长期使用时选用稳定的可执行文件路径。
 2. 执行 `orch install --dry-run`。默认检查 PATH 上的 codex 和 claude，也可指定 `--host codex`、`--host claude` 或两者。说明用户级 MCP 配置、指引区块和 Skill 链接。共享服务默认使用本机端口 18765。需要自定义时将 `ORCH_PORT` 用于安装和诊断，确认宿主支持 HTTP 请求头助手。检查 Codex 的 `~/.codex/config.toml` 和 Claude Code 的 `~/.claude.json` 是否有同名入口。用户只需要系统入口时加 `--without-basic`。在具有对应授权后，用相同选项去掉 `--dry-run` 执行。
 3. 使用相同宿主参数执行 `orch doctor`。路径冲突时核对原有来源。指引标记冲突或已修改的系统文件需先与用户确认保留方式。Codex 报告全局覆盖文件时核对实际加载的指引。
 4. 在新会话检查两个入口能否发现。用「这次先复现」验证日常入口，用「分析以后是否都先复现，暂时只给建议」验证维护入口。分别核对实际加载的 Skill 与 `orch context` 返回的规则。

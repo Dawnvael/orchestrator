@@ -132,9 +132,34 @@ async fn data(tracker: Arc<Tracker>, action: Action, headers: HeaderMap) -> Resp
         .into_response()
 }
 
+mod assets {
+    include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
+}
+
+async fn asset(Path(name): Path<String>) -> Response {
+    let Some((content_type, bytes)) = assets::asset(&name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let cache = if name == "licenses.txt" {
+        "no-cache"
+    } else {
+        "public, max-age=31536000, immutable"
+    };
+    (
+        [
+            ("content-type", content_type),
+            ("cache-control", cache),
+            ("x-content-type-options", "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 async fn page(State(tracker): State<Arc<Tracker>>) -> impl IntoResponse {
     let policy = concat!(
-        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; ",
+        "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; ",
+        "font-src 'self'; img-src 'self' data:; ",
         "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
     );
     (
@@ -143,7 +168,7 @@ async fn page(State(tracker): State<Arc<Tracker>>) -> impl IntoResponse {
             ("referrer-policy", "no-referrer"),
             ("content-security-policy", policy),
         ],
-        Html(include_str!("../docs/track.html").replace("__ORCH_LIBRARY__", &tracker.library)),
+        Html(include_str!("../web/dist/index.html").replace("__ORCH_LIBRARY__", &tracker.library)),
     )
 }
 
@@ -175,6 +200,7 @@ pub(crate) fn router(
     });
     Router::new()
         .route("/", get(page))
+        .route("/assets/{name}", get(asset))
         .route("/projects/{project}", get(page))
         .route("/projects/{project}/goals/{goal}", get(page))
         .route(&format!("/api/{library}/{{*path}}"), get(api).post(api))

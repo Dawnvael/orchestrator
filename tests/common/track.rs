@@ -99,6 +99,35 @@ impl Drop for Tracker<'_> {
 }
 
 #[test]
+fn tracking_embeds_the_production_app_and_serves_only_built_assets() {
+    let p = Project::new();
+    let tracker = Tracker::start(&p);
+    let page = tracker.http("GET", "/projects/1/goals/1", "", 200);
+    assert!(page.contains("script-src 'self'"));
+    assert!(!page.contains("__ORCH_LIBRARY__"));
+    let mut types = std::collections::BTreeSet::new();
+    for link in page
+        .split('"')
+        .filter(|value| value.starts_with("/assets/"))
+    {
+        let mime = if link.ends_with(".css") {
+            "text/css"
+        } else {
+            "text/javascript"
+        };
+        types.insert(mime);
+        let response = tracker.http("GET", link, "", 200);
+        assert!(response.contains(&format!("content-type: {mime}")));
+        assert!(response.contains("immutable"));
+        assert!(!response.contains("Atlas Studio"));
+        assert!(!response.contains(&tracker.prefix));
+    }
+    assert_eq!(types.len(), 2);
+    tracker.http("GET", "/assets/missing.js", "", 404);
+    tracker.http("GET", "/mocks/server.ts", "", 404);
+}
+
+#[test]
 fn tracking_refresh_is_scoped_read_only_and_omits_credentials() {
     let p = Project::new();
     p.fails(&["--as", "A", "track"], "需要用户身份");

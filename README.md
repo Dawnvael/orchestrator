@@ -37,9 +37,11 @@ Agent 各自保有会话上下文。接手时以当前代码、配置和实际�
 
 ## 立即试用
 
-从项目根目录构建 Rust 单程序。演示使用内存数据库和模拟参与者。
+从项目根目录构建 Rust 单程序。源码构建使用 Rust、Node.js 24 和 pnpm 10。前端产物编译进可执行文件，最终用户可直接运行。演示使用内存数据库和模拟参与者。
 
 ```sh
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
 cargo build --release --locked
 export PATH="$PWD/target/release:$PATH"
 orch demo
@@ -49,6 +51,8 @@ orch -h
 Windows 用户可在 PowerShell 中构建并运行。
 
 ```powershell
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
 cargo build --release --locked
 $env:Path = "$PWD\target\release;$env:Path"
 orch demo
@@ -459,7 +463,7 @@ Owner 按用户决定调用 `use_strategy({"id":"basic/balanced","reason":"兼�
 | 本地通信 | [rpc.rs](src/herdr/rpc.rs)、[连接池](src/herdr/pool.rs) | hc connect、JSON-RPC 握手、响应校验与事件订阅 |
 | 终端交互 | [herdr.rs](src/herdr.rs) | 以 hc 实例、终端地址、创建时间及托管标签核实现场 |
 | 用户级后端 | [服务入口](src/service.rs)、[实例管理](src/service/instance.rs)、[登录服务](src/service/manager.rs) | 统一启动、发现和停止两个监听器，MCP 与 Web 分别鉴权和限制并发 |
-| 可视化追踪 | [只读快照](src/track.rs)、[浏览器界面](docs/track.html) | 按项目读取一致的业务快照，释放数据库事务后批量观察终端。 |
+| 可视化追踪 | [Web 服务](src/track.rs)、[浏览器界面](web/src/App.tsx) | 按项目读取一致的业务快照，释放数据库事务后批量观察终端。 |
 | 运行观察 | [状态解析](src/herdr/observation.rs)、[终端展示](src/live.rs) | Herdr 提供宿主报告，查询模块按身份裁剪，CLI 和 MCP 共用状态语义 |
 | 命令入口 | [main.rs](src/main.rs) | 解析命令、显示结果、加载模板。console 和 CLI 共用写入校验 |
 
@@ -471,10 +475,24 @@ Owner 按用户决定调用 `use_strategy({"id":"basic/balanced","reason":"兼�
 
 默认 Web 地址优先使用 `http://127.0.0.1:18766/`。端口占用时自动选择可用端口，记录在用户目录供下次启动复用。`orch serve status` 显示实际地址。浏览器授权有效期 30 天。可用 `orch track` 重新授权。本机授权链接由 `orch track --no-open` 输出，请仅在本机使用。页面内「复制链接」提供普通目标地址，访问时仍要核验浏览器会话。
 
-- 直达目标可用 `orch track --project 12 --target 35` 或在已授权浏览器中访问 `/projects/12/goals/35`。运行页签可定位在线的 Herdr 终端，或打开目标所属的托管工作区。直接打开[离线示例](docs/track.html)可体验图形操作。
-- 点击概览圆环按项目状态筛选，选择根目标查看委托关系。完成数按整棵树统计，包含根目标。点击「需要关注」集中查看当前树的待验收、待认领、反馈、暂停和运行异常。
+- 直达目标可用 `orch track --project 12 --target 35` 或在已授权浏览器中访问 `/projects/12/goals/35`。运行页签可定位在线的 Herdr 终端，或打开目标所属的托管工作区。
+- 点击左栏「目标概览」的状态条或图例筛选项目目标，选择根目标查看委托关系。完成数按整棵树统计，包含根目标。点击「需要关注」集中查看当前树的待验收、待认领、反馈、暂停和运行异常。
 - 拖动画布、滚轮缩放，点击分支按钮折叠子树。用 `⌘ K`、`Ctrl K` 或 `/` 搜索目标编号、标题、负责人或角色，点击节点查看验收、运行、历史与消息。
 - 目标树按需观察终端，详情、运行、历史与消息随页签加载。每页展示 30 条历史或消息。手动刷新保留当前画布和选中目标，高亮与上次快照相比有变化的节点。可一键折叠已结束分支。
+
+### 前端开发
+
+[web/](web/) 使用 React、TypeScript 和 Vite。先按[立即试用](#立即试用)安装依赖。以下命令在仓库根目录执行。
+
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm --dir web dev:mock` | 在独立的本地开发服务中使用示例项目。数据来自 `web/mocks/`，仅在开发模式加载 |
+| `pnpm --dir web dev` | 通过本地代理连接实际工作库。先用同一浏览器打开 `orch track` 授权，再访问 Vite 显示的 127.0.0.1 地址。Web 服务端口默认 18766，可用环境变量 `ORCH_WEB_PORT` 覆盖 |
+| `pnpm --dir web test` | 运行 Vitest 数据与布局测试 |
+| `pnpm --dir web test:e2e` | 运行 Playwright 交互测试，自动在 5189 端口启动示例服务。先关闭同项目的 Vite 开发服务。首次执行前运行 `pnpm --dir web exec playwright install chromium`，或设置 `ORCH_TEST_BROWSER=chrome` 使用已安装的 Chrome |
+| `pnpm --dir web build` | 类型检查并生成 `web/dist/`，由 Cargo 编译进程序 |
+
+Cargo 在前端源码更新或构建目录缺失时调用已安装的 Vite。发布前执行完整的前端构建和测试。浏览器通过同源的 `/assets/` 加载脚本、样式和字体，通过工作库专属的 `/api/` 路径读取数据。入口 HTML 按请求填入工作库标识，带内容哈希的资源可以长期缓存。
 
 ### 直属终端与运行状态
 
