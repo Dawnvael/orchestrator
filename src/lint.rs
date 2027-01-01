@@ -29,6 +29,12 @@ impl Rule {
         Ok(rule)
     }
 
+    pub(crate) fn denies_write(&self, root: &Path, path: &Path) -> bool {
+        self.deny_write
+            .iter()
+            .any(|dir| path.starts_with(root.join(dir)))
+    }
+
     pub fn paths(&self, root: &Path) -> Result<Vec<PathBuf>> {
         ensure!(crate::sandbox::available(), "当前平台无法实施目录保护");
         ensure!(

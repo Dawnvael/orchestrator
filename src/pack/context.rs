@@ -5,18 +5,6 @@ use crate::{config::Layers, store};
 use anyhow::{Result, ensure};
 
 impl super::Resource {
-    pub fn balanced() -> Self {
-        let content = include_str!("../../orchestrator-packs/basic/strategies/balanced.md");
-        Self {
-            reference: "basic/balanced".into(),
-            source: Some("builtin".into()),
-            pack_version: env!("CARGO_PKG_VERSION").into(),
-            revision: None,
-            version: super::hash(content),
-            content: content.into(),
-        }
-    }
-
     pub fn validate_policy(&self) -> Result<()> {
         super::compiler::parse(&format!("policy/{}", self.reference), &self.content)?;
         ensure!(!self.content.trim().is_empty(), "规则正文为空");
@@ -24,17 +12,30 @@ impl super::Resource {
     }
 }
 
+#[derive(Default)]
+pub struct DefaultStrategy {
+    pub resource: Option<super::Resource>,
+    pub warning: Option<String>,
+}
+
 impl CatalogReader<'_> {
-    pub fn default_strategy(self) -> Result<super::Resource> {
-        let layers = Layers::load(&store::scope(self.0)?)?;
-        match layers
-            .project
-            .strategy
-            .default
-            .or(layers.user.strategy.default)
-        {
-            Some(id) => self.resolve(Kind::Strategy.reference(&id)),
-            None => self.resolve(Kind::Strategy.reference("basic/balanced")),
+    pub fn default_strategy(self) -> Result<DefaultStrategy> {
+        let scope = store::scope(self.0)?;
+        let layers = Layers::load(&scope)?;
+        let Some(id) = layers.default_strategy() else {
+            return Ok(DefaultStrategy::default());
+        };
+        let sources = resolver::sources_for(self.0, &scope, &layers)?;
+        // Only an optional preference may fail open. Rule and catalog errors propagate.
+        match service::read_from(self.0, &sources, Kind::Strategy.reference(id), None) {
+            Ok(resource) => Ok(DefaultStrategy {
+                resource: Some(resource),
+                warning: None,
+            }),
+            Err(error) => Ok(DefaultStrategy {
+                resource: None,
+                warning: Some(format!("默认策略 {id} 无法使用，按无策略处理。{error:#}")),
+            }),
         }
     }
 

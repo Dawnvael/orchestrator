@@ -11,7 +11,7 @@
 | skills/名称/SKILL.md | 宿主原生技能，整个目录一起同步 |
 | lints/名称.toml | 受控入口的路径限制，可用 deny_write 数组 |
 
-策略默认值在项目 `.orchestrator/project.toml` 或用户 `ORCH_HOME/config.toml` 的 `[strategy]` 下设置 `default = "包名/策略名"`。项目设置优先，其次是用户设置，缺省采用 `basic/balanced`。用 `explain_resource` 核对来源，`get_context` 核对默认值，`get_goal_resources` 核对已有目标的独立快照。
+策略可选。在项目 `.orchestrator/project.toml` 或用户 `ORCH_HOME/config.toml` 的 `[strategy]` 下设置 `default = "包名/策略名"`。项目设置优先，项目可用 `enabled = false` 关闭默认策略。缺省时新根目标的 `strategy` 为 `null`。用 `explain_resource` 核对来源，`get_context` 核对默认值和可能的 `strategy_warning`，`get_goal_resources` 核对已有目标的快照。
 
 Markdown 可用 YAML 头部的 description 提供摘要。包内相对链接引用同包资源。用户包清单 [pack] 的 default_policies 数组列出本包默认启用的 Policy 短名，用户或项目配置的 [policies].disabled 用 包/名称 排除。项目同名资源覆盖用户版本。
 

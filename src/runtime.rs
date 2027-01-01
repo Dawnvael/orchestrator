@@ -1,6 +1,7 @@
 //! Reserve in SQLite, cross the process boundary, then confirm by ticket.
 use crate::{
     herdr,
+    host::ModelOverrides,
     pack::{CatalogReader, Kind},
     store::{self, Launch, Store},
     work::*,
@@ -87,12 +88,12 @@ pub fn bind(
 
 pub fn launch(
     store: &mut Store,
-    path: &Path,
     actor: &Actor,
     id: Id,
     host: Option<String>,
     role: Option<String>,
     profile: Option<String>,
+    model_overrides: ModelOverrides,
 ) -> Result<String> {
     ensure!(
         role.as_deref().is_none_or(|name| !name.trim().is_empty()),
@@ -100,13 +101,13 @@ pub fn launch(
     );
     start(
         store,
-        path,
         actor,
         id,
         Start::Requested {
             host,
             role,
             profile,
+            model_overrides,
         },
     )
 }
@@ -116,36 +117,44 @@ enum Start<'a> {
         host: Option<String>,
         role: Option<String>,
         profile: Option<String>,
+        model_overrides: ModelOverrides,
     },
     Restart(&'a Binding),
 }
 
 pub fn restart(store: &mut Store, actor: &Actor, id: Id, binding: &Binding) -> Result<String> {
-    let path = Path::new(store.path()?).to_owned();
-    start(store, &path, actor, id, Start::Restart(binding))
+    start(store, actor, id, Start::Restart(binding))
 }
 
-fn start(
-    store: &mut Store,
-    path: &Path,
-    actor: &Actor,
-    id: Id,
-    start: Start<'_>,
-) -> Result<String> {
+// A recovery must never release a reservation while terminal.run is still in flight.
+fn launch_lock(store: &Store, id: Id) -> Result<std::fs::File> {
+    let file = store.operation_lock(&format!("G{id}.launch"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(crate::fault::Fault::new(
+            "LAUNCH_IN_PROGRESS",
+            "其他会话正在核实或启动终端，请先检查现场",
+        )
+        .into()),
+        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
+    }
+}
+
+fn start(store: &mut Store, actor: &Actor, id: Id, start: Start<'_>) -> Result<String> {
     let before = store.snapshot()?;
     let g = goal(&before, id)?;
     check(actor, g, &before)?;
-    let (host, role, profile, prior) = match start {
+    let _guard = launch_lock(store, id)?;
+    let (host, role, profile, model_overrides, prior) = match start {
         Start::Requested {
             host,
             role,
             profile,
-        } => (host, role, profile, None),
+            model_overrides,
+        } => (host, role, profile, model_overrides, None),
         Start::Restart(binding) => {
-            ensure!(
-                binding.ticket.is_some() && g.binding.as_ref() == Some(binding),
-                "托管终端已变化"
-            );
+            let ticket = binding.ticket.as_deref().context("托管终端已变化")?;
+            ensure!(g.binding.as_ref() == Some(binding), "托管终端已变化");
             ensure!(g.request().is_none(), "已送审，等待复查");
             let run = store
                 .workspaces(Some(id))?
@@ -153,18 +162,29 @@ fn start(
                 .flat_map(|workspace| workspace.runs)
                 .find(|run| run.binding.as_ref() == Some(binding))
                 .context("缺少原运行配置，请手动 launch")?;
-            (Some(run.host), None, run.profile, Some(run.config))
+            let overrides = store.prepared(ticket)?.model_overrides;
+            (
+                Some(run.host),
+                None,
+                run.profile,
+                overrides,
+                Some(run.config),
+            )
         }
     };
     let scope = store.scope()?;
     let layers = crate::config::Layers::load(&scope)?;
-    let (host, profile, config) = crate::host::Profile::resolve(layers, host, profile)?;
+    let (host, profile, config) =
+        crate::host::Profile::resolve(layers, host, profile, &model_overrides)?;
     if let Some(prior) = &prior {
         ensure!(prior == &config, "运行配置已变化，请核对后手动 launch");
     }
     let adapter = crate::host::adapter(&host)?;
-    let program = adapter.executable()?;
+    let program = adapter.executable().with_context(|| {
+        crate::fault::Fault::new("HOST_UNAVAILABLE", format!("无法启动宿主 {host}"))
+    })?;
     let context = store.launch_context(adapter.id())?;
+    let path = Path::new(store.path()?).canonicalize()?;
 
     if !adapter.builtin() {
         crate::lint::command(&context.resources.rules, program.as_ref())?;
@@ -235,6 +255,7 @@ fn start(
             layout,
             plan,
             rules,
+            model_overrides,
         };
         store::workspace::save_run(
             db,
@@ -250,14 +271,7 @@ fn start(
     })?;
     publication.commit();
     let binding = rpc
-        .start(
-            &op,
-            id,
-            (&scope, &path.canonicalize()?),
-            &program,
-            placement,
-            parent,
-        )
+        .start(&op, id, (&scope, &path), &program, placement, parent)
         .with_context(|| {
             crate::fault::Fault::new(
                 "LAUNCH_PENDING",
@@ -265,7 +279,10 @@ fn start(
             )
         })?;
     let address = binding.address.clone();
-    confirm(store, id, &op, binding)?;
+    confirm(store, id, &op, binding).context(crate::fault::Fault::new(
+        "LAUNCH_PENDING",
+        "终端已返回地址，绑定待确认，请核对现场",
+    ))?;
     Ok(address)
 }
 
@@ -296,6 +313,7 @@ fn confirm(store: &mut Store, id: Id, op: &Launch, binding: Binding) -> Result<(
 }
 
 pub fn recover(store: &mut Store, actor: &Actor, id: Id) -> Result<Option<(String, String)>> {
+    let _guard = launch_lock(store, id)?;
     let op = store.write(|db, goals| {
         actor.manage(goals, goal(goals, id)?)?;
         store::pending(db, id)?.context(crate::fault::Fault::new(
@@ -303,7 +321,13 @@ pub fn recover(store: &mut Store, actor: &Actor, id: Id) -> Result<Option<(Strin
             "没有待确认的启动操作，请用 get_goal 包含 runtime 核对现有绑定（CLI 为 live）",
         ))
     })?;
-    if let Some(binding) = herdr::rpc::Rpc::connect(true)?.lookup(&op)? {
+    let found = herdr::rpc::Rpc::connect(true)
+        .and_then(|mut rpc| rpc.lookup(&op))
+        .context(crate::fault::Fault::new(
+            "LAUNCH_PENDING",
+            "原启动仍待确认，请保留目标并核实现场",
+        ))?;
+    if let Some(binding) = found {
         let address = binding.address.clone();
         confirm(store, id, &op, binding)?;
         return Ok(Some((op.host, address)));

@@ -23,7 +23,7 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 
 const MAX_WORKERS: usize = 16;
 
-type Routes = Arc<ToolRouter<Server>>;
+type Routes = Arc<ToolCatalog>;
 
 fn routes(interactive: bool) -> Routes {
     let actor = if interactive {
@@ -49,7 +49,7 @@ fn routes(interactive: bool) -> Routes {
             properties["cwd"] = json!({"type":"string","description":"当前工作目录的绝对路径。未登记项目首次建目标时传入项目根目录。"});
         }
     }
-    Arc::new(routes)
+    Arc::new(ToolCatalog(routes))
 }
 
 fn user() -> Actor {
@@ -258,6 +258,7 @@ impl ServerHandler for HttpTools {
     fn get_info(&self) -> ServerConfig {
         server_info(
             "交互入口先用 get_session({cwd: 当前绝对工作目录}) 核对项目，托管 Agent 用 get_session({}) 核对身份。已绑定的项目和本人当前目标可省略编号。",
+            self.managed_target.is_some(),
         )
     }
 

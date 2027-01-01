@@ -10,6 +10,21 @@ struct Register {
     root: Option<PathBuf>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum SessionField {
+    Hosts,
+    Context,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SessionQuery {
+    /// hosts 附带宿主能力，context 附带生效规则和默认策略。
+    #[serde(default)]
+    include: Vec<SessionField>,
+}
+
 impl Server {
     pub(super) fn routes_for(actor: Option<&Actor>, interactive: bool) -> ToolRouter<Self> {
         let mut routes = Self::session_tools()
@@ -160,6 +175,23 @@ impl Server {
         }
     }
 
+    pub(super) fn capabilities(&self, scope: &crate::project::Scope) -> Value {
+        let admin = self.user().is_ok();
+        let managed = self.actor.as_ref().is_some_and(|a| a.ticket.is_some());
+        json!({"register_project":admin && scope.user(),"list_projects":admin && scope.home.is_some(),
+                "start_goal":self.interactive && self.terminal.is_none(),
+                "create_and_claim":self.interactive && self.terminal.is_none(),
+                "open_goal":self.actor.is_some() && !scope.user(),
+                "review_goal":self.actor.is_some() && !scope.user(),
+                "create_goal":admin,"control_goals":admin,"manage_pack":admin,
+                "write_playbook":self.actor.is_some() && !scope.user(),
+                "restore_participation":self.interactive && !scope.user(),
+                "claim_goal":!managed && (self.interactive || (self.actor.is_some() && !admin)) && !scope.user(),
+                "launch_agent":self.actor.is_some() && !scope.user() && herdr::executable().is_ok(),
+                "desktop":crate::platform::desktop_available(),
+                "directory_protection":crate::sandbox::available()})
+    }
+
     fn describe(&self, store: &Store) -> Result<Value> {
         let scope = store.scope()?;
         let managed = self.actor.as_ref().is_some_and(|a| a.ticket.is_some());
@@ -197,20 +229,12 @@ impl Server {
             "claim_owner":actor.filter(|a|a.name!="user").map(|a|&a.name),
             "project":{"registered":!scope.user(),"standalone":false,
                 "id":(scope.id>0).then_some(scope.id),"name":name,"root":scope.root,"cwd":self.cwd,"terminal":self.terminal},
-            "capabilities":{"register_project":admin && scope.user(),"list_projects":admin && scope.home.is_some(),
-                "start_goal":self.interactive && self.terminal.is_none(),
-                "create_goal":admin,"control_goals":admin,"manage_pack":admin,
-                "restore_participation":self.interactive && !scope.user(),
-                "claim_goal":!managed && (self.interactive || (self.actor.is_some() && !admin)) && !scope.user(),
-                "launch_agent":self.actor.is_some() && !scope.user() && herdr::executable().is_ok(),
-                "desktop":crate::platform::desktop_available(),
-                "directory_protection":crate::sandbox::available()}
+            "capabilities":self.capabilities(&scope)
         });
         if self.routes.has_route("delegate") {
             session["agent_orchestration"] = json!({
                 "runtime":"herdr-core", "native_subagents_allowed":false,
-                "workflow":["list_hosts","delegate","get_goal","launch_agent","get_runtime"],
-                "guidance":"认领后核对能力和目标策略，主动评估分工。获准委托时用 delegate 返回的子目标 target 查看 continuation，需启动时传该编号给 launch_agent。回执不明用 recover_launch，受阻时报告。"
+                "guidance":"获准后用 delegate 委托，传 launch 可一并启动。已有目标沿用原编号，按回执核实现场。"
             });
         }
         Ok(session)
@@ -232,8 +256,17 @@ impl Server {
         description = "开始处理 Orchestrator 工作或重连时，核对目录、项目、身份、当前目标和可用权限。登记项目或认领后可再次检查 capabilities。",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    fn get_session(&self) -> CallToolResult {
-        self.with_store(|store| self.describe(store))
+    fn get_session(&self, Parameters(args): Parameters<SessionQuery>) -> CallToolResult {
+        self.with_store(|store| {
+            let mut session = self.describe(store)?;
+            for field in args.include {
+                match field {
+                    SessionField::Hosts => session["hosts"] = json!(crate::host::list()),
+                    SessionField::Context => session["context"] = Self::current_context(store)?,
+                }
+            }
+            Ok(session)
+        })
     }
 
     #[tool(
@@ -268,32 +301,43 @@ impl Server {
         description = "服务重启或交互连接刷新后，凭原 target 和 participation_id 重新关联同一次参与。需要原承担者和终端匹配。换手动会话继续工作用 resume。"
     )]
     fn restore_participation(&self, Parameters(args): Parameters<Restore>) -> CallToolResult {
-        self.query(|store| {
-            self.user()?;
-            ensure!(self.interactive, "需要交互会话");
-            let actor = self.participant_for(store, args.target)?;
-            let goal = store.goal(args.target)?;
-            goal.ensure_open()?;
-            ensure!(
-                goal.session.is_some()
-                    && store.participation_id(args.target)? == Some(args.participation_id),
-                Fault::new(
-                    "PARTICIPATION_STALE",
-                    "参与记录已变化，请核对目标和当前参与身份"
-                )
-            );
-            if let Some(binding) = &goal.binding {
-                ensure!(
-                    binding.ticket.is_none() && Some(&binding.address) == self.terminal.as_ref(),
-                    Fault::new("PERMISSION_DENIED", "请从原绑定终端恢复")
-                );
-            } else {
-                ensure!(self.terminal.is_none(), "使用 bind_terminal 关联当前终端");
-            }
-            self.enroll(actor, args.target);
+        self.query_at(Some(args.target), |store| {
+            let goal = self.restore(store, args.target, args.participation_id)?;
             let mut session = self.describe(store)?;
-            session["strategy"] = json!(goal.effective_strategy());
+            session["strategy"] = json!(goal.strategy);
             Ok(session)
         })
+    }
+}
+
+impl Server {
+    pub(super) fn restore(
+        &self,
+        store: &mut Store,
+        target: Id,
+        participation_id: Id,
+    ) -> Result<crate::work::Goal> {
+        self.user()?;
+        ensure!(self.interactive, "需要交互会话");
+        let actor = self.participant_for(store, target)?;
+        let goal = store.goal(target)?;
+        goal.ensure_open()?;
+        ensure!(
+            goal.session.is_some() && store.participation_id(target)? == Some(participation_id),
+            Fault::new(
+                "PARTICIPATION_STALE",
+                "参与记录已变化，请核对目标和当前参与身份"
+            )
+        );
+        if let Some(binding) = &goal.binding {
+            ensure!(
+                binding.ticket.is_none() && Some(&binding.address) == self.terminal.as_ref(),
+                Fault::new("PERMISSION_DENIED", "请从原绑定终端恢复")
+            );
+        } else {
+            ensure!(self.terminal.is_none(), "使用 bind_terminal 关联当前终端");
+        }
+        self.enroll(actor, target);
+        Ok(goal)
     }
 }

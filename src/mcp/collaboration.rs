@@ -8,9 +8,33 @@ struct Use {
     operation_id: Option<String>,
     /// 已认领的目标编号，默认当前目标。
     target: Option<Id>,
-    /// list_resources 返回的资源 ID，例如 basic/balanced 或 basic/bug-fix。
+    /// list_resources 返回的资源 ID，例如 basic/bug-fix。
     id: String,
     /// 结合本目标说明选用、切换或停用的依据。
+    reason: String,
+}
+
+#[derive(Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum StrategyAction {
+    #[default]
+    Set,
+    Clear,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UseStrategy {
+    /// 同一次写入重试时复用，新的操作使用新编号。
+    operation_id: Option<String>,
+    /// 已认领的目标编号，默认当前目标。
+    target: Option<Id>,
+    /// 默认 set 选用策略，clear 清除本目标策略。
+    #[serde(default)]
+    action: StrategyAction,
+    /// set 时填写 list_resources 返回的策略 ID，clear 时省略。
+    id: Option<String>,
+    /// 用户希望选用、切换或清除策略的理由。
     reason: String,
 }
 
@@ -85,6 +109,37 @@ struct Review {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Decision {
+    Accept,
+    Reject,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReviewGoal {
+    /// accept 确认通过，reject 退回原目标返工。
+    decision: Decision,
+    #[serde(flatten)]
+    review: Review,
+}
+
+impl Server {
+    fn review(&self, args: Review, decision: Decision) -> CallToolResult {
+        self.change(Some(args.target), args.operation_id, |_| match decision {
+            Decision::Accept => Fact::Accept {
+                request: args.request,
+                reason: args.reason,
+            },
+            Decision::Reject => Fact::Reject {
+                request: args.request,
+                reason: args.reason,
+            },
+        })
+    }
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Reply {
     /// 同一次写入重试时复用，新的操作使用新编号。
@@ -100,7 +155,7 @@ struct Reply {
 #[tool_router(router = collaboration_tools, vis="pub(super)")]
 impl Server {
     #[tool(
-        description = "Owner 在已认领目标中按需记录工作分析，返回该目标采用的策略。简短需求可能涉及多个模块、阶段、环境或调查方向时，可在初步探索后、决定如何分工前使用。范围扩大、出现阻塞或发现独立验证机会时可重新分析。日常讨论、答疑、进度查询、明确的小改动或沿用清晰计划时通常跳过。是否拆分由 Owner 依用户策略决定。",
+        description = "Owner 按需记录已完成的工作分析，返回当前目标策略。分析写入历史，计划用 update_plan 单独更新。",
         annotations(read_only_hint = false, open_world_hint = false)
     )]
     fn analyze_work(&self, Parameters(args): Parameters<AnalyzeWork>) -> CallToolResult {
@@ -122,11 +177,33 @@ impl Server {
     }
 
     #[tool(
-        description = "用户希望调整当前目标的协作取舍时，Owner 记录新策略快照和理由。此后委托的子目标继承该策略。执行权限仍按实际授权核对。",
+        description = "按用户决定选用或清除本目标的可选策略，记录理由。此后委托的子目标继承当时的选择。执行权限仍按实际授权核对。",
         annotations(read_only_hint = false, open_world_hint = false)
     )]
-    fn use_strategy(&self, Parameters(args): Parameters<Use>) -> CallToolResult {
-        self.select_resource(args, Kind::Strategy)
+    fn use_strategy(&self, Parameters(args): Parameters<UseStrategy>) -> CallToolResult {
+        let UseStrategy {
+            operation_id,
+            target,
+            action,
+            id,
+            reason,
+        } = args;
+        match (action, id) {
+            (StrategyAction::Set, Some(id)) => self.select_resource(
+                Use {
+                    operation_id,
+                    target,
+                    id,
+                    reason,
+                },
+                Kind::Strategy,
+            ),
+            (StrategyAction::Clear, None) => {
+                self.change(target, operation_id, |_| Fact::ClearStrategy { reason })
+            }
+            (StrategyAction::Set, None) => failure(anyhow::anyhow!("选用策略需要 id")),
+            (StrategyAction::Clear, Some(_)) => failure(anyhow::anyhow!("清除策略时请省略 id")),
+        }
     }
 
     fn select_resource(&self, args: Use, kind: Kind) -> CallToolResult {
@@ -194,14 +271,19 @@ impl Server {
     }
 
     #[tool(
+        description = "直属上级独立复查子目标，根目标按用户明确决定办理。传 submit 或 get_goal 的当前 request，decision 为 accept 通过或 reject 退回，并说明依据。通过会关闭待答反馈，过期请求会被拒绝。",
+        annotations(read_only_hint = false, open_world_hint = false)
+    )]
+    fn review_goal(&self, Parameters(args): Parameters<ReviewGoal>) -> CallToolResult {
+        self.review(args.review, args.decision)
+    }
+
+    #[tool(
         description = "直属上级独立复查通过或用户明确验收根目标后，按 get_goal 的当前 request 确认完成。先核对 pending_feedback_count，验收会关闭剩余待答反馈。",
         annotations(read_only_hint = false, open_world_hint = false)
     )]
     fn accept(&self, Parameters(args): Parameters<Review>) -> CallToolResult {
-        self.change(Some(args.target), args.operation_id, |_| Fact::Accept {
-            request: args.request,
-            reason: args.reason,
-        })
+        self.review(args, Decision::Accept)
     }
 
     #[tool(
@@ -209,14 +291,11 @@ impl Server {
         annotations(read_only_hint = false, open_world_hint = false)
     )]
     fn reject(&self, Parameters(args): Parameters<Review>) -> CallToolResult {
-        self.change(Some(args.target), args.operation_id, |_| Fact::Reject {
-            request: args.request,
-            reason: args.reason,
-        })
+        self.review(args, Decision::Reject)
     }
 
     #[tool(
-        description = "用户对已有目标提出意见或问题时，记录原意并提醒负责人，暂停期间也可记录。明确要求退回当前送审时用 reject。",
+        description = "记录用户原意并提醒负责人，返回待答反馈编号 feedback。暂停期间也可记录。明确退回送审时用 review_goal。",
         annotations(read_only_hint = false, open_world_hint = false)
     )]
     fn feedback(&self, Parameters(args): Parameters<TargetText>) -> CallToolResult {

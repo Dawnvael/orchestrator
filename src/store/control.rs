@@ -19,7 +19,8 @@ impl Store {
             }
             for (id, fact) in plan.changes.drain(..) {
                 if fact.creates_goal() {
-                    events::append_to(db, "user", id, Goal::default(), fact)?;
+                    let (_, _, warning) = events::append_to(db, "user", id, Goal::default(), fact)?;
+                    plan.strategy_warning = warning;
                 } else {
                     let event = append(db, "user", id, fact)?;
                     if plan.resume.contains(&id) && goals[&id].binding.is_some() {

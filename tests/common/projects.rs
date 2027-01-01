@@ -115,6 +115,151 @@ fn scoped_goals_and_live_overrides_with_pinned_mcp_history() {
 }
 
 #[test]
+fn write_playbook_creates_project_overrides_and_preserves_selected_snapshots() {
+    let p = Project::new();
+    p.shared_pack();
+    p.in_dir("app", &["--as", "user", "new", "A", "fix", "proof"]);
+    let mut client = Client::start(p.scoped("app", &["--as", "A", "mcp"]));
+    client.call("claim_goal", json!({"target":1,"session":"main"}));
+    let session = client.call("get_session", json!({}));
+    assert_eq!(session["capabilities"]["write_playbook"], true);
+    assert_eq!(session["capabilities"]["manage_pack"], false);
+    let first = "# 修复\n\n## 复现\n请[开发者](../roles/dev.md)复现。";
+    let request = json!({"id":"basic/fix","content":first,"operation_id":"create-fix"});
+    let created = client.call("write_playbook", request.clone());
+    assert_eq!(
+        created,
+        json!({
+            "id":"basic/fix","source":"project","action":"created","title":"修复","sections":["复现"]
+        })
+    );
+    let read = json!({"kind":"playbook","id":"basic/fix"});
+    assert_eq!(client.text("read_resource", read.clone()), first);
+    let select = json!({"target":1,"id":"basic/fix","reason":"test"});
+    client.call("use_playbook", select.clone());
+    let next = "# 修复\n\n## 回归\n验证原始场景。";
+    let updated = client.call("write_playbook", json!({"id":"basic/fix","content":next}));
+    assert_eq!(updated["action"], "updated");
+    assert_eq!(client.call("write_playbook", request), created);
+    client.denied(
+        "write_playbook",
+        json!({"id":"basic/fix","content":next,"operation_id":"create-fix"}),
+    );
+    assert_eq!(client.text("read_resource", read), next);
+    assert_eq!(
+        client.text(
+            "read_resource",
+            json!({"kind":"playbook","id":"user:basic/fix"})
+        ),
+        "Shared method"
+    );
+    let target = json!({"target":1});
+    assert_eq!(
+        client.call("get_goal_resources", target.clone())["playbook"]["content"],
+        first
+    );
+    client.call("use_playbook", select);
+    assert_eq!(
+        client.call("get_goal_resources", target)["playbook"]["content"],
+        next
+    );
+    let new_method = json!({"id":"custom/check","content":"# 检查\n\n## 测试\n执行测试。"});
+    client.call("write_playbook", new_method);
+    let list = client.call("list_resources", json!({"kind":"playbook"}));
+    assert!(
+        list["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "custom/check")
+    );
+    assert!(
+        client
+            .text(
+                "read_resource",
+                json!({"kind":"playbook","id":"custom/check","section":"测试"})
+            )
+            .contains("执行测试")
+    );
+}
+
+#[test]
+fn write_playbook_validates_scope_content_and_destinations_before_writing() {
+    let p = Project::new();
+    p.shared_pack();
+    let mut client = Client::start(p.scoped("app", &["mcp", "--interactive"]));
+    let write = json!({"id":"basic/fix","content":"# 新方法"});
+    client.denied("write_playbook", write.clone());
+    client.call("register_project", json!({}));
+    for id in ["user:basic/fix", "../fix", "basic/../fix", "basic/fix.md"] {
+        client.denied("write_playbook", json!({"id":id,"content":"Test"}));
+    }
+    for content in [
+        "  ",
+        "---\ndescription: [\n---\n# broken",
+        "[missing](absent.md)",
+    ] {
+        client.denied(
+            "write_playbook",
+            json!({"id":"basic/fix","content":content}),
+        );
+    }
+    let directory = p.path().join("app/.orchestrator/packs/basic");
+    assert!(!directory.exists());
+    p.put(
+        "app/.orchestrator/packs/basic/roles/dev.md",
+        "Unregistered role",
+    );
+    client.denied("write_playbook", write.clone());
+    assert!(!directory.join("pack.toml").exists());
+    p.put(
+        "app/.orchestrator/packs/basic/pack.toml",
+        "[pack]\nname='basic'\nversion='1'\nschema=1",
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            p.path().join("user/packs/basic/playbooks"),
+            directory.join("playbooks"),
+        )
+        .unwrap();
+        client.denied("write_playbook", write.clone());
+        fs::remove_file(directory.join("playbooks")).unwrap();
+    }
+    p.put(
+        "app/.orchestrator/project.toml",
+        "[lints]\nenabled=['basic/protect']",
+    );
+    p.put(
+        "app/.orchestrator/packs/basic/lints/protect.toml",
+        "description='protect'\ndeny_write=['.orchestrator/packs']",
+    );
+    client.denied("write_playbook", write);
+    assert!(!directory.join("playbooks/fix.md").exists());
+    let shared = p.path().join("app/shared");
+    client.call("manage_pack", json!({"action":"init","path":shared}));
+    p.put("app/shared/playbooks/check.md", "Shared");
+    for user in [true, false] {
+        client.call(
+            "manage_pack",
+            json!({"action":"add","path":shared,"user":user}),
+        );
+    }
+    client.denied(
+        "write_playbook",
+        json!({"id":"shared/check","content":"Modified"}),
+    );
+    assert_eq!(
+        fs::read_to_string(shared.join("playbooks/check.md")).unwrap(),
+        "Shared"
+    );
+    assert_eq!(
+        fs::read_to_string(p.path().join("user/packs/basic/playbooks/fix.md")).unwrap(),
+        "Shared method"
+    );
+}
+
+#[test]
 fn single_method_promotion_and_skill_fallback() {
     let p = Project::new();
     p.shared_pack();
@@ -457,6 +602,7 @@ fn global_entries_are_independent_of_user_owned_pack() {
                 .join(skill);
             assert!(root.read_link().is_ok() && root.join("SKILL.md").is_file());
             if skill == "orchestrator" {
+                assert!(root.join("references/exceptions.md").is_file());
                 for path in ["SKILL.md", "references/commands.md"] {
                     let content = fs::read_to_string(root.join(path)).unwrap();
                     assert!(content.contains("launch_agent") && content.contains("herdr-core"));
@@ -897,6 +1043,143 @@ fn first_cli_write_rolls_back_on_invalid_project_config() {
 }
 
 #[test]
+fn optional_strategy_respects_project_opt_out_and_pins_absence() {
+    let p = Project::new();
+    p.shared_pack();
+    p.put(
+        "user/packs/basic/strategies/balanced.md",
+        "Consider parallel work",
+    );
+    p.in_dir("app", &["project", "add", "."]);
+    let mut owner = Client::start(p.scoped("app", &["mcp", "--interactive"]));
+    let context = owner.call("get_context", json!({}));
+    assert_eq!(context.get("strategy"), Some(&Value::Null));
+    assert!(context.get("strategy_warning").is_none());
+    p.put("user/config.toml", "[strategy]\ndefault='basic/balanced'");
+    p.put(
+        "app/.orchestrator/project.toml",
+        "[strategy]\nenabled=false",
+    );
+    let created = owner.call(
+        "create_goal",
+        json!({
+            "owner":"A","title":"root","check":"proof","claim":{"session":"main"}
+        }),
+    );
+    assert_eq!(created.get("strategy"), Some(&Value::Null));
+    assert!(created.get("strategy_warning").is_none());
+    p.put("app/.orchestrator/project.toml", "");
+    assert_eq!(
+        owner.call("get_context", json!({}))["strategy"]["source"],
+        "user"
+    );
+    assert_eq!(
+        owner.call("open_goal", json!({"target":1}))["resources"].get("strategy"),
+        Some(&Value::Null)
+    );
+    owner.call(
+        "use_strategy",
+        json!({"id":"basic/balanced","reason":"review"}),
+    );
+    owner.denied(
+        "use_strategy",
+        json!({"id":"basic/missing","reason":"missing"}),
+    );
+    owner.denied(
+        "use_strategy",
+        json!({"action":"clear","id":"basic/balanced","reason":"ambiguous"}),
+    );
+    owner.denied("use_strategy", json!({"reason":"missing id"}));
+    owner.denied("use_strategy", json!({"action":"clear","reason":" "}));
+    assert_eq!(
+        owner.call("get_goal", json!({}))["strategy"],
+        "basic/balanced"
+    );
+
+    let clear = json!({"action":"clear","reason":"work independently","operation_id":"clear"});
+    let receipt = owner.call("use_strategy", clear.clone());
+    assert_eq!(receipt.get("strategy"), Some(&Value::Null));
+    assert_eq!(
+        owner.call("get_goal_resources", json!({})).get("strategy"),
+        Some(&Value::Null)
+    );
+    owner.call(
+        "delegate",
+        json!({"owner":"B","title":"child","why":"independent","check":"proof"}),
+    );
+    owner.call(
+        "use_strategy",
+        json!({"action":"set","id":"basic/balanced","reason":"review again"}),
+    );
+    assert_eq!(owner.call("use_strategy", clear), receipt);
+    assert_eq!(
+        owner.call("get_goal", json!({}))["strategy"],
+        "basic/balanced"
+    );
+    let mut child = Client::start(p.scoped("app", &["--as", "B", "mcp"]));
+    let claim = child.call("claim_goal", json!({"target":2,"session":"worker"}));
+    assert_eq!(claim.get("strategy"), Some(&Value::Null));
+    child.denied(
+        "use_strategy",
+        json!({"target":1,"action":"clear","reason":"forbidden"}),
+    );
+}
+
+#[test]
+fn broken_default_warns_on_creation_but_required_rules_still_fail() {
+    let p = Project::new();
+    p.shared_pack();
+    p.put("user/config.toml", "[strategy]\ndefault='basic/review'");
+    let mut owner = Client::start(p.scoped("app", &["mcp", "--interactive"]));
+    let context = owner.call("get_context", json!({}));
+    assert_eq!(context.get("strategy"), Some(&Value::Null));
+    assert!(
+        context["strategy_warning"]
+            .as_str()
+            .unwrap()
+            .contains("basic/review")
+    );
+    p.put("user/packs/basic/strategies/review.md", "# Empty");
+    let args = json!({"owner":"A","title":"root","check":"proof","operation_id":"start","claim":{"session":"main"}});
+    let created = owner.call("create_goal", args.clone());
+    assert_eq!(created.get("strategy"), Some(&Value::Null));
+    assert!(
+        created["strategy_warning"]
+            .as_str()
+            .unwrap()
+            .contains("规则正文为空")
+    );
+    owner.denied(
+        "use_strategy",
+        json!({"id":"basic/review","reason":"invalid"}),
+    );
+    p.put(
+        "user/packs/basic/strategies/review.md",
+        "Review independently",
+    );
+    assert_eq!(owner.call("create_goal", args), created);
+    assert_eq!(
+        owner.call("get_context", json!({}))["strategy"]["reference"],
+        "basic/review"
+    );
+    assert_eq!(
+        owner.call("get_goal_resources", json!({})).get("strategy"),
+        Some(&Value::Null)
+    );
+    for kind in ["policies", "lints"] {
+        p.put(
+            "app/.orchestrator/project.toml",
+            &format!("[{kind}]\nenabled=['basic/missing']"),
+        );
+        owner.denied("get_context", json!({}));
+        owner.denied(
+            "create_goal",
+            json!({"owner":"A","title":"blocked","check":"proof"}),
+        );
+    }
+}
+
+#[test]
 fn strategy_defaults_switching_and_delegation_pin_the_original_content() {
     let p = Project::new();
     p.shared_pack();
@@ -926,7 +1209,7 @@ fn strategy_defaults_switching_and_delegation_pin_the_original_content() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        2
     );
     assert!(
         owner

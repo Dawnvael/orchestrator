@@ -222,6 +222,20 @@ reasoning_effort = "medium"
 
 原终端退出后，执行 `orch --as user launch 1 codex --profile research`。下次可用 `orch --as user launch 1 claude --profile review`。显式 `--profile` 优先。显式指定宿主时会跳过不匹配的默认 profile，显式启动 `console` 时也会跳过默认 profile。未知配置、宿主不匹配或无法表达的权限会在启动前报错。模型与推理强度组合最终由对应宿主验证。
 
+MCP 的 `launch_agent` 可以直接指定本次启动的模型和推理强度。下面的示例使用子目标 2，调用时按本机宿主支持的模型和项目可用角色填写。
+
+```json
+{
+  "target": 2,
+  "host": "codex",
+  "model": "cpa/gpt-6.3-astra",
+  "reasoning_effort": "high",
+  "role": "basic/engineer"
+}
+```
+
+`model` 和 `reasoning_effort` 均可单独指定。每项优先使用调用参数，其次采用所选 profile 的值，最后由宿主决定。角色可省略。原终端退出后用 `launch_agent({"target":2,"restart":true})` 恢复，程序沿用显式参数并核对其余生效配置。需要改用其他模型时，按新配置发起一次普通启动。
+
 | 模式 | Codex | Claude Code |
 | --- | --- | --- |
 | `project`（默认） | 项目目录启动，通过首条消息传入角色和规则 | 已初始化时通过附加指令文件加载，其他情况使用首条消息 |
@@ -289,6 +303,18 @@ read_resource({"kind":"playbook","id":"basic/bug-fix","section":"复现"})
 
 `kind` 支持 `role`、`playbook`、`strategy` 和 `policy`。渐进式披露由 Agent 调用工具触发。启动指引提示按需发现方法，`list_resources` 返回逐项覆盖后的 ID、来源和摘要，缺少摘要时使用标题。`inspect_resources` 提供章节目录，`read_resource` 按需载入内容。概览保留传入顺序，正文可按章节标题或从 1 开始的编号字符串截取。省略 `section` 时提供全文。Skill 由宿主原生入口使用。
 
+### 编写项目级 Playbook
+
+在已登记项目中，`get_session` 的 `capabilities.write_playbook` 为真时，Agent 可按需创建或修改项目方法。传入 `包名/方法名` 和完整 Markdown。一级标题为方法名，二级标题为节点。可用 YAML 头部的 `description` 提供摘要。
+
+```text
+write_playbook({"id":"engineering/migration","content":"# 数据迁移\n\n## 验证\n核对迁移前后的记录数。","operation_id":"write-01"})
+read_resource({"kind":"playbook","id":"engineering/migration","section":"验证"})
+use_playbook({"id":"engineering/migration","reason":"核对历史数据兼容性","operation_id":"use-01"})
+```
+
+缺少项目包时自动在 `.orchestrator/packs/` 下创建。已有项目包须位于当前项目目录内。仅有同名用户方法时，写入会创建项目覆盖。更新前用 `read_resource` 读取原文，再提交完整正文。写入回执包含 `id`、`source`、`action`（`created` 或 `updated`）、`title` 和 `sections`。新正文立即可查。已认领目标的 Owner 决定采用新版时，再次调用 `use_playbook` 更新快照。
+
 ### 使用 MCP 推进工作
 
 每个 `ORCH_HOME` 运行一个用户级后端。Codex、Claude Code 的请求头助手和 `orch track` 都能按需启动或复用它。一个进程在本机分别监听 Streamable HTTP MCP 和只读 Web。MCP 默认地址为 `127.0.0.1:18765/mcp`，自定义端口时请在安装和启动时设置相同的 `ORCH_PORT`。手动调试可用 `orch mcp` 的 stdio 入口访问同一用户库。
@@ -302,7 +328,7 @@ read_resource({"kind":"playbook","id":"basic/bug-fix","section":"复现"})
 
 HTTP 交互会话在 `get_session` 中传入绝对工作目录 `cwd`，绑定后可省略项目编号 `project`。服务按请求核对已绑定的项目和承担者。用户凭据由宿主读取，托管进程由启动器注入独立的参与凭据。服务重启或宿主重新获取请求头时，交互会话重新核对项目和身份，按需恢复已有工作。
 
-先核对 `get_session` 中的项目根目录和身份，再用 `get_context` 检查规则。未登记会话可浏览用户资源，查询本身不会登记项目。确认需要追踪工作后，若工作目录就是项目根，首次创建目标会自动登记。若工作目录与期望不符，先调用 `register_project` 指定绝对根路径。已绑定的会话固定项目，换项目请另开会话。
+`get_session` 可用 `include: ["context", "hosts"]` 一次核对项目、身份、规则、默认策略和可用宿主。未登记会话可浏览用户资源，查询本身不会登记项目。确认需要追踪工作后，若工作目录就是项目根，首次创建目标会自动登记。若工作目录与期望不符，先调用 `register_project` 指定绝对根路径。已绑定的会话固定项目，换项目请另开会话。
 
 | 模式 | 权限和用途 |
 | --- | --- |
@@ -314,14 +340,21 @@ HTTP 交互会话在 `get_session` 中传入绝对工作目录 `cwd`，绑定后
 `--interactive` 是可信启动选项。服务按工具和目标关系判定执行身份，用户是否明确同意由交互宿主核实。认领后查询默认沿用承担者视图。可信用户明确要求查看项目全貌或代办运行操作时，可以在支持的工具上传 `as_user: true`，仅对该次请求生效。固定 Agent 和托管身份会被拒绝。Agent 业务优先使用 MCP，原有业务 CLI 命令保留兼容，下面的 Shell 示例可用于人工演练。
 
 ```text
-get_session({"cwd":"/Users/example/app"})
-get_context({"project":12})
-get_tree({"project":12})
-create_goal({"project":12,"owner":"A","title":"调查登录超时","check":"给出复现条件和证据"})
-claim_goal({"project":12,"target":1,"session":"当前会话"})
+get_session({"cwd":"/Users/example/app","include":["context","hosts"]})
+create_goal({"owner":"A","title":"调查登录超时","check":"给出复现条件和证据","claim":{"session":"当前会话"},"operation_id":"login-1"})
 ```
 
-示例中的编号以实际返回值为准。在普通交互会话中直接承担新工作，可将创建与认领合并为 `start_goal({"goal":{"owner":"A","title":"调查登录超时","check":"给出复现条件和证据"},"session":"当前会话"})`，项目自动登记、规则检查、创建与认领在同一事务中完成。角色解析或写入失败时回滚本次登记。处于 hc 终端时采用分步认领以关联终端。
+普通交互会话显式传 `claim` 时，项目登记、规则检查、目标创建与认领在同一事务中完成。可在 `claim` 内指定角色资源 `role`。任一步失败会回滚本次登记。省略 `claim` 时等待负责人认领。在 hc 终端内采用分步认领以关联现场。
+
+已获准委托并启动时，可以按以下示例分别指定交付要求和启动配置。示例编号以实际回执为准。
+
+```text
+delegate({"owner":"B","title":"复现超时","why":"独立核对网络条件","check":"提供最小样例","launch":{"host":"codex","reasoning_effort":"high"},"operation_id":"repro-1"})
+```
+
+省略 `launch` 只建立委托。提供时支持 `host`、`profile`、`role`、`model` 和 `reasoning_effort`。程序先提交子目标和待核实回执，再启动 Herdr。已创建子目标但启动受阻时返回 `status: "partial"` 和该子目标的 `target`。复用同一操作编号只读取回执，启动仍在处理或进程中断时可得到待核实状态。先查该子目标，获准后用 `launch_agent` 单独补启动。
+
+Owner 也可在 `write_playbook` 中附带 `"use":{"target":1,"reason":"按本次约定验证"}`，保存项目文件并选用。选用失败时回滚本次文件改动。成功回执包含选用记录 `selection`。
 
 A 可以通过 `claim_goal` 认领，传入会话说明 `session` 和可选 `role`。在 hc 终端内 MCP 会尝试自动绑定现场。托管会话启动后已经认领，自动继承身份、目标和绑定凭据。对自己的操作可省略 `target`，对子目标操作使用实际编号。根目标由用户创建和验收。
 
@@ -329,7 +362,7 @@ A 可以通过 `claim_goal` 认领，传入会话说明 `session` 和可选 `rol
 | --- | --- |
 | `get_session`、`list_projects`、`register_project` | 查询会话，按权限查看项目或登记根目录 |
 | `restore_participation` | 在可信交互连接上重新关联已有参与，核对目标、最近参与事件及终端绑定 |
-| `start_goal`、`bind_terminal`、`recover_launch` | 交互会话建目标并认领，绑定现有终端，恢复未确认启动 |
+| `open_goal`、`bind_terminal`、`recover_launch` | 接续已有目标，绑定现有终端，核实未确认启动 |
 | `notify_agent`、`read_terminal` | 投递提醒，按权限核对终端最近 50 行 |
 | `list_packs`、`get_pack`、`explain_resource` | 查看包、资源位置和覆盖关系 |
 | `diff_playbook`、`manage_pack`、`maintain_playbook` | 只读比较方法，按用户决定管理包、定制或推广单项方法 |
@@ -337,35 +370,42 @@ A 可以通过 `claim_goal` 认领，传入会话说明 `session` 和可选 `rol
 | `get_tree`、`get_goal`、`get_history`、`get_goal_resources` | 按身份读取目标树、工作现场、历史、固定快照 |
 | `get_context` | 当前项目的默认策略、Policy、Lint 和适用路径 |
 | `analyze_work` | 已认领的 Owner 按需记录范围、工作项、依赖和独立验证机会，返回目标策略快照。用 `get_history` 查阅分析明细 |
-| `use_strategy` | 已认领的 Owner 切换本目标的工作策略，记录快照和理由 |
+| `use_strategy` | 已认领的 Owner 按用户决定选用、切换或清除本目标的策略，记录理由 |
 | `list_resources`、`inspect_resources`、`read_resource` | 按需发现、比较和读取 Role、Playbook、Strategy、Policy |
+| `write_playbook` | 在当前项目目录内创建或替换项目级 Playbook 全文 |
 | `get_runtime` | 批量读取指定目标和直属子目标的 Herdr 运行状态 |
 | `list_hosts`、`get_workspace` | 查询适配器能力、本人目标的工作区与历次运行 |
-| `create_goal`、`delegate` 的 `slug`，`launch_agent` 的 `profile` | 可选工作短名称和项目运行配置 |
+| `create_goal`、`delegate` 的 `slug`，`launch_agent` 的 `profile`、`model`、`reasoning_effort` | 可选工作短名称、运行配置、模型和推理强度 |
 | `create_goal`、`claim_goal`、`resume` | 用户指定目标、承担者认领和恢复 |
 | `pause_goal`、`continue_goal`、`close_goal`、`replace_goal` | 用户控制工作，指定 `target`。继续时可传 `owner_only`，关闭需 `reason`，替代另需 `owner`、`title`、`check` |
 | `use_playbook`、`stop_playbook`、`update_plan` | 选用方法、记录计划 |
 | `delegate`、`launch_agent`、`send_message` | 委托、启动或恢复终端、上下级通信 |
 | `feedback`、`reply` | 用户反馈并提醒负责人，负责人答复。验收通过时关闭剩余待答复项，历史保留原文 |
-| `submit`、`accept`、`reject` | 送审和逐级复查，送审与退回自动提醒 |
+| `submit`、`review_goal` | 送审和逐级复查，送审与退回自动提醒 |
 
 ### 重连、分页与写入重试
 
-用户说「继续上次的工作」时，先调用 `get_goal({"include":["runtime"]})`。省略目标编号时依次检查当前会话目标、已核实的终端和唯一可见且可完整读取的未结束目标。多个候选用 `get_tree` 核对。返回的 `phase`、`paused_by` 和 `runtime` 分别表示交付阶段、暂停来源和终端现场。按需附加 `resources`、`workspace` 或 `history`（最近 30 条），这些字段沿用独立查询的权限。
+用户要求接续时调用 `open_goal({"target":12})`。省略目标编号时依次检查当前会话目标、已核实的终端和唯一可接续目标。多个候选用 `get_tree` 核对。只读查询用 `get_goal`，按需附加 `runtime`、`resources`、`workspace` 或 `history`（最近 30 条）。
+
+`open_goal` 核实手动参与与终端绑定，符合条件时恢复原身份。可传 `participation_id` 检查原记录是否过期。交互会话打开可推进目标时将它设为当前目标。返回 `ready` 可继续，`action_required` 需核对后续动作，`decision_required` 需核对用户决定，`in_review` 等待复查，`blocked` 表示现场受阻，`ended` 表示目标已结束。解除暂停、启动终端和验收分别办理。
 
 `continuation` 提供接续建议。恢复参与需核对已有参与编号。经用户授权后，可用 `launch_agent({"target":12,"restart":true})` 检查原绑定及配置并恢复已退出的托管终端。收到 `LAUNCH_PENDING` 时先核实启动结果。目标已送审时保留验收请求。
 
-`get_session` 返回连接主体 `principal`、承担者 `participant`、默认读取身份 `read_as`、可见范围 `read_scope` 和可认领的承担者 `claim_owner`。能力标志描述入口条件，每次操作还要检查目标关系和状态。服务重启或交互凭据更新后，先核对项目，使用上次的 `target` 和 `participation_id` 调用 `restore_participation`。该编号取自最近一次认领或恢复事件，原参与者及终端绑定必须匹配。开启新的业务会话仍使用 `resume`。
+`get_session` 返回连接主体 `principal`、承担者 `participant`、默认读取身份 `read_as`、可见范围 `read_scope` 和可认领的承担者 `claim_owner`。能力标志描述入口条件，每次操作还要检查目标关系和状态。服务重启或交互凭据更新后，先核对项目，可用 `open_goal` 接续，或使用上次的 `target` 和 `participation_id` 调用 `restore_participation`。该编号取自最近一次认领或恢复事件，原参与者及终端绑定必须匹配。开启新的业务会话仍使用 `resume`。
 
 `get_history` 可传 `limit`（1 到 500）和 `after`（上一页返回的 `next_after`）。`next_after` 为空时本轮已读完。省略分页参数时保留原有完整历史。
 
 下列工具支持在顶层传入可选的 `operation_id`（非空，最长 128 字节）。每次业务意图生成新编号，重试时沿用原编号、参数、项目和有效身份。多目标会话显式指定目标或消息来源。
 
-- 建立与委托用 `create_goal`、`start_goal`、`delegate`。
-- 计划、策略与方法用 `update_plan`、`use_strategy`、`use_playbook`、`stop_playbook`。
-- 沟通与复查用 `feedback`、`reply`、`submit`、`accept`、`reject`、`send_message`、`notify_agent`。
+- 建立与委托用 `create_goal`、`delegate`。
+- 计划、策略与方法用 `update_plan`、`use_strategy`、`write_playbook`、`use_playbook`、`stop_playbook`。
+- 沟通与复查用 `feedback`、`reply`、`submit`、`review_goal`、`send_message`、`notify_agent`。
 
 同一编号与请求返回首次提交的结果。首次建目标的回执包含当时的规则，查询当前规则用 `get_context`。回放回执只返回原结果，重连后的身份恢复需要单独核对。编号冲突返回 `OPERATION_CONFLICT`。省略编号的每次调用按独立意图处理。消息去重范围为数据库入队。终端启动回执丢失时使用 `recover_launch`。
+
+关键操作回执按需附带 `next_actions` 和 `blockers`。建议中 `arguments` 是已知参数，`required` 列出仍需补齐的字段，`requires_authorization` 提示核对授权。已有明确授权时沿用该决定。
+
+`submit` 返回 `request`、`reviewer`、结果和证据。复查后用 `review_goal({"target":2,"request":87,"decision":"reject","reason":"缺少断网复测结果"})` 退回，通过时用 `decision: "accept"`。根目标由用户决定。旧调用 `start_goal`、`accept`、`reject` 继续兼容，`tools/list` 只展示合并后的入口。
 
 工具业务错误保留文字说明，`structuredContent` 提供 `code`、`message`、`retryable` 和可选的 `recovery_tool`。例如，复查请求失效时根据 `REVIEW_REQUEST_STALE` 重新调用 `get_goal` 核对当前请求。
 
@@ -377,18 +417,22 @@ orch --as A use 1 basic/investigation '调查历史格式'
 orch --as A stop 1 basic/investigation '格式已核实'
 ```
 
-在 Pack 的 `strategies/名称.md` 中写明工作组织偏好。例如，何时优先并行调查、怎样权衡交接成本与独立验证。要设置默认值，在用户 `ORCH_HOME/config.toml` 或项目 `.orchestrator/project.toml` 中加入以下配置。
+### 可选的工作策略
+
+即使没有安装 Pack，Owner 也会根据实际目标考虑如何规划、协作和验证。需要表达特定偏好时，可在 Pack 的 `strategies/名称.md` 中写明何时优先并行调查、怎样权衡交接成本与独立验证。例如，安装 basic 后，可在用户 `ORCH_HOME/config.toml` 或项目 `.orchestrator/project.toml` 中设置默认策略。
 
 ```toml
 [strategy]
 default = "basic/balanced"
 ```
 
-新根目标优先采用项目设置，其次采用用户设置，缺省解析 `basic/balanced`，找不到同名资源时使用内置均衡策略。显式指定其他不存在的策略会导致创建失败。每个目标保存一个策略快照，后续修改 Pack 只影响新选择。新子目标继承委托时的父目标快照。旧版无快照目标使用内置均衡策略。
+新根目标优先采用项目设置，其次采用用户设置。项目可在 `[strategy]` 下写 `enabled = false` 关闭默认策略。未配置或关闭时，`strategy` 为 `null`。默认策略缺失、已停用或正文无效时，`get_context` 和创建回执会返回 `strategy_warning`，目标可继续按无策略推进。
 
-MCP 的 `list_resources`、`inspect_resources`、`read_resource` 和 `explain_resource` 支持 `kind: "strategy"`。`get_context` 返回当前默认策略，认领回执和 `get_goal_resources` 返回实际策略。Owner 可以执行 `use_strategy({"id":"basic/balanced","reason":"兼顾交付时间和独立验证","operation_id":"pick-balanced-1"})` 切换策略，用 `update_plan` 说明分工决定。策略不授予启动权限。追踪页的目标详情展示策略与选用理由。
+MCP 的 `list_resources`、`inspect_resources`、`read_resource` 和 `explain_resource` 支持 `kind: "strategy"`。`get_context` 返回当前默认策略，认领回执和 `get_goal_resources` 返回目标实际选用的快照。旧目标沿用原有快照，缺少快照时按无策略处理。新子目标继承委托时父目标的选择，包括无策略的情况。
 
-例如「增加 Windows 支持」可能同时涉及安装、权限和终端恢复。初步探索后或范围扩大时，Owner 可用 [`analyze_work`](skills/orchestrator/references/commands.md#建立和接手) 记录可分别检查的成果，结合回执中的目标策略决定自行推进、分阶段处理或委托。分析是可选的历史记录。确定计划用 `update_plan`，实际委托用 `delegate`。日常问答、进度查询和明确的小改动通常可跳过分析。
+Owner 按用户决定调用 `use_strategy({"id":"basic/balanced","reason":"兼顾交付时间和独立验证","operation_id":"pick-balanced-1"})` 选用策略，或调用 `use_strategy({"action":"clear","reason":"按本次任务现场判断","operation_id":"clear-1"})` 清除本目标的策略。选用无效资源会返回错误并保留原选择。启动权限仍由实际授权决定。
+
+例如「增加 Windows 支持」可能同时涉及安装、权限和终端恢复。初步探索后或范围扩大时，Owner 可用 `analyze_work` 记录可分别检查的成果，依据实际依赖、授权和可选策略决定自行推进、分阶段处理或委托。分析是可选的历史记录。确定计划用 `update_plan`，实际委托用 `delegate`。日常问答、进度查询和明确的小改动通常可跳过分析。
 
 `use` 和 MCP `use_playbook` 可同时选用多个方法。重复选用同一 ID 时更新该方法的快照和理由。用 `stop` 或 `stop_playbook` 停用指定 ID。停用后历史仍可查。MCP 的 `playbooks` 依选用顺序返回当前方法，兼容字段 `playbook` 返回最近选用且仍有效的一项。旧事件按当时的单方法语义重放。读取方法、跳过建议步骤均不改变验收条件。
 

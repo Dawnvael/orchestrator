@@ -19,6 +19,7 @@ pub struct Selection {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct StrategyConfig {
+    pub enabled: Option<bool>,
     pub default: Option<String>,
 }
 
@@ -61,6 +62,19 @@ impl Layers {
             layers.project = Config::read(&root.join(".orchestrator/project.toml"))?;
         }
         Ok(layers)
+    }
+
+    pub fn default_strategy(&self) -> Option<&str> {
+        let project = &self.project.strategy;
+        let user = &self.user.strategy;
+        if project.enabled == Some(false) {
+            return None;
+        }
+        project.default.as_deref().or_else(|| {
+            user.default
+                .as_deref()
+                .filter(|_| user.enabled != Some(false))
+        })
     }
 
     pub fn defaults(&self) -> Defaults {

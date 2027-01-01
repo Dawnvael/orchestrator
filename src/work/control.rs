@@ -25,6 +25,7 @@ pub struct Plan {
     pub interrupt: Vec<Id>,
     pub resume: BTreeSet<Id>,
     pub successor: Option<Id>,
+    pub strategy_warning: Option<String>,
 }
 
 impl Control {

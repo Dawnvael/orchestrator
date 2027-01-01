@@ -1,7 +1,7 @@
 use super::Project;
 #[cfg(unix)]
 use super::{Core, output};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs;
 #[cfg(unix)]
 use std::{os::unix::fs::symlink, path::PathBuf};
@@ -59,8 +59,64 @@ fn profiles_and_registry_are_checked_before_reservation() {
         "未知运行配置",
     );
     p.fails(&["--as", "A", "launch", "1", "unknown"], "未知宿主");
+    let mut client = super::mcp::Client::start(p.orch(&["--as", "user", "mcp"]));
+    for args in [
+        json!({"target":1,"host":"console","model":"test"}),
+        json!({"target":1,"host":"console","reasoning_effort":"high"}),
+        json!({"target":1,"host":"codex","model":"--invalid"}),
+        json!({"target":1,"profile":"deep","reasoning_effort":" "}),
+    ] {
+        client.denied("launch_agent", args);
+    }
     assert!(p.run(&["workspace", "list"]).is_empty());
     assert!(!p.path().join(".orchestrator/workspaces").exists());
+}
+
+#[test]
+#[cfg(unix)]
+#[ignore = "requires hc"]
+fn mcp_launch_overrides_survive_restart_and_keep_inherited_fields() {
+    let Core(ref p) = Core(Project::new());
+    init(p);
+    p.script(
+        "claude",
+        r#"printf '%s\n' "$@" > "$ORCH_RUN/args.txt"
+echo ready
+exec /bin/cat"#,
+    );
+    let mut client = super::mcp::Client::start(p.with_scripts(&["--as", "user", "mcp"]));
+    let first = client.call(
+        "launch_agent",
+        json!({"target":1,"profile":"review","model":"direct-model"}),
+    );
+    p.until(&["read", "1"], "ready");
+    p.hc(&["kill", first["terminal"].as_str().unwrap()]);
+    p.until(&["live"], "已退出");
+    for field in ["model", "reasoning_effort"] {
+        client.denied(
+            "launch_agent",
+            json!({"target":1,"restart":true,(field):"high"}),
+        );
+    }
+    let profile = p.path().join(".orchestrator/project.toml");
+    let original = fs::read_to_string(&profile).unwrap();
+    fs::write(&profile, original.replace("medium", "high")).unwrap();
+    client.denied("launch_agent", json!({"target":1,"restart":true}));
+    fs::write(&profile, original).unwrap();
+    client.call("launch_agent", json!({"target":1,"restart":true}));
+    p.until(&["read", "1"], "ready");
+    let view = client.call("get_workspace", json!({"target":1}));
+    let runs = view["workspaces"][0]["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2);
+    for run in runs {
+        assert_eq!(run["config"]["model"], "direct-model");
+        assert_eq!(run["config"]["reasoning_effort"], "medium");
+        assert_eq!(run["config"]["mode"], "workspace");
+        let args =
+            fs::read_to_string(PathBuf::from(run["path"].as_str().unwrap()).join("args.txt"))
+                .unwrap();
+        assert!(args.contains("--model\ndirect-model\n--effort\nmedium\n"));
+    }
 }
 
 #[test]
@@ -116,6 +172,10 @@ exec /bin/cat"#,
     assert_eq!(config["model"].as_str(), Some("test-model"));
     assert_eq!(config["model_reasoning_effort"].as_str(), Some("high"));
     let guide = fs::read_to_string(run.join("AGENTS.md")).unwrap();
+    let principles = include_str!("../../core/principles.md").trim();
+    assert_eq!(guide.matches(principles).count(), 1);
+    assert!(guide.contains("负责人（Owner）") && guide.contains("Pinned role"));
+    assert!(!guide.contains("当前工作策略"));
     assert!(guide.contains("get_session({})") && guide.contains("orchestrator Skill"));
     assert!(
         guide.contains("delegate")
@@ -149,11 +209,10 @@ exec /bin/cat"#,
         fs::read_link(second.join(".claude/skills/sample")).unwrap(),
         skill
     );
-    assert!(
-        fs::read_to_string(second.join("CLAUDE.md"))
-            .unwrap()
-            .contains("Pinned role")
-    );
+    let guide = fs::read_to_string(second.join("CLAUDE.md")).unwrap();
+    assert_eq!(guide.matches(principles).count(), 1);
+    assert!(guide.contains("负责人（Owner）") && guide.contains("Pinned role"));
+    assert!(!guide.contains("当前工作策略"));
     assert!(second.join(".mcp.json").is_file());
     let args = fs::read_to_string(root.join("scratch/1-A-claude")).unwrap();
     assert!(

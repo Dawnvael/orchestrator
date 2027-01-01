@@ -67,7 +67,7 @@ pub fn run(
     }
     let routes = Server::routes_for(actor.as_ref(), interactive);
     let server = Server {
-        routes: routes.into(),
+        routes: ToolCatalog(routes).into(),
         cwd: Some(std::env::current_dir()?),
         terminal: std::env::var("HC_TERMINAL_ID").ok(),
         interactive,

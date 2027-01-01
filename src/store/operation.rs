@@ -3,6 +3,29 @@ use super::*;
 use crate::fault::Fault;
 use serde::{Serialize, de::DeserializeOwned};
 
+fn caller_id(actor: &Actor) -> Result<String> {
+    Ok(crate::fingerprint(&serde_json::to_string(&(
+        &actor.name,
+        &actor.ticket,
+    ))?))
+}
+
+/// Complete a receipt whose first transaction durably allocated a child before
+/// crossing the Herdr process boundary. Competing retries only read the receipt.
+pub(crate) fn finish_launch(
+    db: &Connection,
+    actor: &Actor,
+    id: &str,
+    pending: &serde_json::Value,
+    result: &serde_json::Value,
+) -> Result<()> {
+    ensure!(db.execute(
+        "UPDATE operation_receipts SET result=? WHERE project_id=? AND caller=? AND operation_id=? AND result=?",
+        params![serde_json::to_string(result)?,scope(db)?.id,caller_id(actor)?,id,serde_json::to_string(pending)?]
+    )? == 1,"委托回执已变化，请核对原子目标");
+    Ok(())
+}
+
 pub(crate) fn once<T: Serialize + DeserializeOwned>(
     db: &Connection,
     actor: &Actor,
@@ -21,7 +44,7 @@ pub(crate) fn once<T: Serialize + DeserializeOwned>(
     ensure!(!db.is_autocommit(), "操作回执需要写事务");
     let project = scope(db)?.id;
     // A later managed run with the same owner must not inherit the old run's replies.
-    let caller = crate::fingerprint(&serde_json::to_string(&(&actor.name, &actor.ticket))?);
+    let caller = caller_id(actor)?;
     let fingerprint = crate::fingerprint(&serde_json::to_string(request)?);
     let prior: Option<(String, String)> = db
         .query_row(

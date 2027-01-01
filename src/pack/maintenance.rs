@@ -19,10 +19,7 @@ pub(super) fn init(path: &Path) -> Result<()> {
         .context("缺少包名")?;
     valid(name)?;
     fs::create_dir(path)?;
-    fs::write(
-        path.join("pack.toml"),
-        format!("[pack]\nname = \"{name}\"\nversion = \"0.1.0\"\nschema = 1\n"),
-    )?;
+    fs::write(path.join("pack.toml"), initial_manifest(name))?;
     for dir in [
         "roles",
         "playbooks",

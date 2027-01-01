@@ -63,8 +63,9 @@ impl View {
         runtime: Option<&Telemetry>,
     ) -> Result<Value> {
         let goal = self.get(id)?;
-        let hint = |tool: &str, reason: &str| json!({"action":tool, "reason":reason});
+        let hint = |tool: &str, reason: &str| json!({"action":tool,"target":id, "reason":reason});
         let stop = |reason: &str| json!({"action":null,"reason":reason});
+        let ready = |reason: &str| json!({"action":null,"ready":true,"reason":reason});
         let Some(actor) = caller.actor else {
             return Ok(stop("只读会话"));
         };
@@ -98,7 +99,7 @@ impl View {
             if !self.full(id) {
                 return Ok(json!({
                     "action":"launch_agent","target":id,
-                    "reason":"直属子目标尚未启动。获准后用 list_hosts 选择已安装的宿主，传此 target 和 host 启动托管 Agent。"
+                    "reason":"直属子目标尚未启动。获准后可根据已有运行配置或指定宿主启动。"
                 }));
             }
             return Ok(if can_claim {
@@ -138,7 +139,7 @@ impl View {
             {
                 return Ok(
                     if owner && caller.terminal == Some(binding.address.as_str()) {
-                        stop("在当前终端继续")
+                        ready("在当前终端继续")
                     } else if matches!(report.status, Some(AgentState::Idle | AgentState::Done)) {
                         hint("notify_agent", "原终端空闲，可提醒负责人继续")
                     } else {
@@ -150,7 +151,7 @@ impl View {
         Ok(if !can_claim {
             stop("请由原负责人继续")
         } else if owner && (!caller.interactive || caller.enrolled) {
-            stop("当前身份可以继续")
+            ready("当前身份可以继续")
         } else if self.binding(id).is_none() && caller.terminal.is_some() {
             hint("resume", "在当前终端恢复手动工作")
         } else {

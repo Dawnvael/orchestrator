@@ -531,6 +531,9 @@ fn mutate(store: &mut Store, actor: &Actor, cmd: Command) -> Result<()> {
         let result =
             workflow::create_goal(store, actor, Some(&env::current_dir()?), fact, None, None)?;
         let receipt = result.receipt;
+        if let Some(warning) = receipt.strategy_warning {
+            eprintln!("{warning}");
+        }
         println!(
             "G{} · #{} · {}",
             receipt.target, receipt.event, receipt.action
@@ -868,7 +871,15 @@ fn run_cli() -> Result<()> {
             role,
             profile,
         } => {
-            let address = runtime::launch(&mut store, &db, &actor, target, host, role, profile)?;
+            let address = runtime::launch(
+                &mut store,
+                &actor,
+                target,
+                host,
+                role,
+                profile,
+                Default::default(),
+            )?;
             println!(
                 "G{target} · {} {address}",
                 store
@@ -918,6 +929,9 @@ fn show_control(
 ) -> Result<()> {
     let report = control::apply(store, actor, target, action)?;
     println!("G{target} · {}", report.status);
+    if let Some(warning) = report.strategy_warning {
+        eprintln!("{warning}");
+    }
     if let Some(id) = report.successor {
         println!("新目标 G{id} · 待认领");
     }

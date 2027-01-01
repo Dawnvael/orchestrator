@@ -9,7 +9,7 @@ mod operation;
 pub(crate) use events::append;
 use events::load;
 pub(crate) use events::{apply_change, read_one, read_snapshot};
-pub(crate) use operation::once;
+pub(crate) use operation::{finish_launch, once};
 pub(crate) use rules::pinned_rules;
 use std::{path::Path, time::Duration};
 

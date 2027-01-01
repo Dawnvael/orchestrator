@@ -56,6 +56,17 @@ struct NewGoal {
     slug: Option<String>,
     /// 用户如何检查成果，包含需要保留的行为。
     check: String,
+    /// 交互会话同时认领时传入 session 和可选 role。省略则等待认领。
+    claim: Option<InitialClaim>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InitialClaim {
+    /// 当前会话说明。
+    session: String,
+    /// 可选的角色资源 ID。
+    role: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -121,6 +132,8 @@ struct Delegate {
     check: String,
     /// 委托原因及与父目标的关系。
     why: String,
+    /// 获准立即启动时提供运行参数。省略时只创建子目标。
+    launch: Option<execution::LaunchOptions>,
 }
 
 impl Server {
@@ -142,7 +155,7 @@ impl Server {
             let id = self.target(requested)?;
             let actor = self.participant_for(store, id)?;
             let context = store.context()?;
-            let strategy = store.goal(id)?.effective_strategy();
+            let strategy = store.goal(id)?.strategy;
             let response = if let Some(address) = &actor.address {
                 runtime::bind(store, &actor, id, address, role, Some(resume))?;
                 delivery::kick(store, id);
@@ -189,6 +202,7 @@ impl Server {
                 ticket: None,
                 address: None,
             };
+            let mut goal = json!({"owner":args.owner,"title":args.title,"check":args.check});
             let root = Fact::New {
                 strategy: None,
                 owner: args.owner,
@@ -205,19 +219,34 @@ impl Server {
                 operation_id.as_deref(),
             )?;
             let receipt = created.receipt;
+            goal["id"] = json!(receipt.target);
+            goal["phase"] = json!(if created.claim_event.is_some() {
+                "active"
+            } else {
+                "waiting"
+            });
+            let mut response = json!({
+                "status":"success", "target":receipt.target,"event":receipt.event,
+                "goal":goal,"context":created.context,"strategy":created.strategy,
+                "capabilities":self.capabilities(&store.scope()?),
+                "hosts":crate::host::list().into_iter().filter(|h| h["installed"] == true)
+                    .map(|h| h["host"].clone()).collect::<Vec<_>>()
+            });
+            if let Some(warning) = receipt.strategy_warning {
+                response["strategy_warning"] = json!(warning);
+            }
             if let Some(event) = created.claim_event {
                 if created.enroll {
                     self.enroll(owner, receipt.target);
                 }
-                return Ok(json!({
-                    "target": receipt.target, "event": receipt.event, "claim_event": event,
-                    "claimed": true, "context": created.context, "strategy": created.strategy
-                }));
+                response["claim_event"] = json!(event);
+                response["claimed"] = json!(true);
+                response["participation"] =
+                    json!({"owner":response["goal"]["owner"],"participation_id":event});
+            } else {
+                response["action"] = json!(receipt.action);
             }
-            Ok(json!({
-                "target": receipt.target, "event": receipt.event,
-                "action": receipt.action, "context": created.context, "strategy": created.strategy
-            }))
+            Ok(response)
         })
     }
 }
@@ -225,7 +254,7 @@ impl Server {
 #[tool_router(router = goal_tools, vis="pub(super)")]
 impl Server {
     #[tool(
-        description = "用户确认新的独立交付后，按约定的负责人和验收条件建立待认领的根目标。首次创建可登记项目。当前对话直接承担可用 start_goal，委托下级用 delegate。"
+        description = "按用户决定建立根目标，可随首次创建登记项目。当前交互会话直接承担时传 claim（含 session 和可选 role）原子认领，返回目标、规则、策略和可用宿主。Herdr 终端内分步认领。回放回执后用 open_goal 接续。"
     )]
     fn create_goal(&self, Parameters(args): Parameters<NewGoal>) -> CallToolResult {
         self.create(
@@ -236,7 +265,7 @@ impl Server {
                 check: args.check,
             },
             args.operation_id,
-            None,
+            args.claim.map(|c| (c.session, c.role)),
         )
     }
 
@@ -288,7 +317,7 @@ impl Server {
     }
 
     #[tool(
-        description = "用户确认新交付取代原根目标时，一次关闭原目标及未完成分支并创建承接目标。核对新编号与旧现场后再认领。局部返工用 reject。"
+        description = "用户确认新交付取代原根目标时，一次关闭原目标及未完成分支并创建承接目标。核对新编号与旧现场后再认领。局部返工用 review_goal 退回。"
     )]
     fn replace_goal(&self, Parameters(args): Parameters<Replace>) -> CallToolResult {
         self.control(
@@ -319,18 +348,127 @@ impl Server {
     }
 
     #[tool(
-        description = "按目标策略决定分工后，Owner 为一项可独立交付和复查的结果创建直属子目标。返回的 target 是子目标编号。获准启动时核对 get_goal 的 continuation，再用该编号调用 launch_agent。",
+        description = "Owner 创建直属子目标，返回子目标 target。获准立即启动时可附带 launch 对象（host、profile、model、reasoning_effort、role）。部分成功时保留子目标，按 next_actions 核实或单独启动。重试复用 operation_id。",
         annotations(read_only_hint = false, open_world_hint = false)
     )]
     fn delegate(&self, Parameters(args): Parameters<Delegate>) -> CallToolResult {
-        self.change(args.target, args.operation_id, |parent| Fact::Delegate {
-            strategy: None,
-            parent,
-            owner: args.owner,
-            title: args.title,
-            slug: args.slug,
-            check: args.check,
-            why: args.why,
+        self.query_at(args.target, |store| {
+            let parent = self.target(args.target)?;
+            let actor = self.owner()?;
+            let fact = Fact::Delegate {
+                strategy: None,
+                parent,
+                owner: args.owner,
+                title: args.title,
+                slug: args.slug,
+                check: args.check,
+                why: args.why,
+            };
+            let change = Change {
+                target: parent,
+                fact,
+                notify: true,
+            };
+            let operation_id = args.operation_id.as_deref();
+            let Some(options) = args.launch else {
+                let receipt = workflow::record_once(store, actor, change, operation_id)?;
+                return Ok(receipt_value(receipt));
+            };
+            delegate_and_launch(store, actor, change, options, operation_id)
         })
     }
+}
+
+fn delegate_and_launch(
+    store: &mut Store,
+    actor: &Actor,
+    change: Change,
+    options: execution::LaunchOptions,
+    operation_id: Option<&str>,
+) -> Result<Value> {
+    let request = json!(["delegate_launch", change.fact, options]);
+    let mut new_child = None;
+    let pending = store.project_write(None, |tx| {
+        crate::store::once(tx, actor, operation_id, &request, || {
+            let receipt = crate::store::apply_change(tx, actor, change)?;
+            let target = receipt.target;
+            new_child = Some(target);
+            let mut response = receipt_value(receipt);
+            response["status"] = json!("partial");
+            response["result"] = json!({"target":target, "delegated":true, "launched":null});
+            response["launch"] = json!({"status":"pending"});
+            response["blockers"] = json!([{
+                "code":"LAUNCH_UNCONFIRMED",
+                "message":"已创建子目标，启动结果待核实。请沿用已有子目标编号。"
+            }]);
+            Ok(response)
+        })
+    })?;
+    // A replay, including one racing the original request, must never spawn a second process.
+    let Some(target) = new_child else {
+        return Ok(pending);
+    };
+    let mut response = match options.run(store, actor, target, false) {
+        Ok(launch) => {
+            let mut confirmed = execution::launch_receipt(target, launch, false);
+            confirmed["action"] = json!("delegate");
+            confirmed["event"] = pending["event"].clone();
+            confirmed["result"] = json!({"target":target,"delegated":true,"launched":true});
+            confirmed
+        }
+        Err(error) => {
+            let details = error_info(&error, Some(target));
+            let mut partial = pending.clone();
+            let uncertain = matches!(
+                details["code"].as_str(),
+                Some(
+                    "LAUNCH_PENDING"
+                        | "LAUNCH_IN_PROGRESS"
+                        | "TERMINAL_ACTIVE"
+                        | "NO_PENDING_LAUNCH"
+                        | "TERMINAL_CHANGED"
+                )
+            );
+            if !uncertain {
+                partial["result"]["launched"] = json!(false);
+                partial["launch"] = json!({"status":"failed"});
+            }
+            let mut next = details["next_actions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let missing_host = matches!(
+                details["code"].as_str(),
+                Some("HOST_REQUIRED" | "HOST_UNAVAILABLE")
+            );
+            if next.is_empty() || missing_host {
+                let mut retry = next_action(
+                    "launch_agent",
+                    json!({"target":target}),
+                    "核对阻塞原因，修正启动配置后按授权启动已有子目标。",
+                    true,
+                );
+                if missing_host {
+                    retry["required"] = json!(["host"]);
+                }
+                next.push(retry);
+            }
+            partial["next_action"] = next[0].clone();
+            partial["next_actions"] = json!(next);
+            partial["blockers"] = details["blockers"].clone();
+            partial
+        }
+    };
+    if let Some(id) = operation_id
+        && let Err(err) = store.project_write(None, |tx| {
+            crate::store::finish_launch(tx, actor, id, &pending, &response)
+        })
+    {
+        response["status"] = json!("partial");
+        response["blockers"] = json!([{
+            "code":"RECEIPT_PENDING",
+            "message":format!("启动结果未能写回，请核实子目标 G{target}：{err}")
+        }]);
+    }
+    Ok(response)
 }

@@ -24,6 +24,29 @@ impl DocumentKind {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Adopt {
+    /// 当前承担的目标，默认当前目标。
+    target: Option<Id>,
+    /// 本次采用该方法的理由。
+    reason: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WritePlaybook {
+    /// Owner 同时选用时提供 use 对象，包含 reason 和可选的 target。
+    #[serde(rename = "use")]
+    adopt: Option<Adopt>,
+    /// 包名/方法名，例如 engineering/database-migration。两段均使用字母、数字、短横线或下划线，省略作用域和 .md。
+    id: String,
+    /// 提交完整 Markdown，例如「# 数据迁移\n\n## 验证\n对比迁移前后的记录数。」可在开头用 YAML 的 description 提供摘要。
+    content: String,
+    /// 同一次写入重试时复用，修改内容或发起新写入时使用新编号。
+    operation_id: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct List {
     /// 按用途选择 role 角色、playbook 方法、strategy 策略或 policy 行为规则。
     kind: DocumentKind,
@@ -50,6 +73,16 @@ struct Read {
 }
 
 impl Server {
+    pub(super) fn current_context(store: &Store) -> Result<Value> {
+        let mut context = serde_json::to_value(store.context()?)?;
+        let default = store.catalog().default_strategy()?;
+        context["strategy"] = json!(default.resource);
+        if let Some(warning) = default.warning {
+            context["strategy_warning"] = json!(warning);
+        }
+        Ok(context)
+    }
+
     fn resource(
         &self,
         operation: impl FnOnce(&mut Index, CatalogReader<'_>) -> Result<(String, Value)>,
@@ -79,6 +112,74 @@ impl Server {
 
 #[tool_router(router = resource_tools, vis="pub(super)")]
 impl Server {
+    #[tool(
+        description = "在已登记的当前项目目录内创建或修改 Playbook。已有方法不适用或执行中需要调整时，传入 id（包名/方法名）和完整 Markdown 正文 content。一级标题为方法名，二级标题为可单独读取的节点。缺少项目包时自动创建。更新前用 read_resource 读取原文，写入会替换该方法的项目版全文。仅有同名用户方法时创建项目覆盖，用户层由用户管理。返回 id、source、action（created 或 updated）、title 和 sections。写入后可立即用 list_resources、inspect_resources、read_resource 查询。Owner 可传 use 同时选用并返回 selection，或稍后用 use_playbook 单独选用。",
+        annotations(read_only_hint = false, open_world_hint = false)
+    )]
+    fn write_playbook(&self, Parameters(args): Parameters<WritePlaybook>) -> CallToolResult {
+        self.query(|store| {
+            let selection = args
+                .adopt
+                .map(|adopt| {
+                    ensure!(!adopt.reason.trim().is_empty(), "请说明选用理由");
+                    Ok::<_, anyhow::Error>((self.target(adopt.target)?, adopt.reason))
+                })
+                .transpose()?;
+            let actor = if selection.is_some() {
+                self.owner()?
+            } else {
+                self.operator(false)?
+            };
+            let mut request = json!(["write_playbook", &args.id, &args.content]);
+            if let Some((target, reason)) = &selection {
+                request = json!(["write_and_use", &args.id, &args.content, target, reason]);
+            }
+            let mut changes = crate::changes::Changes::default();
+            let result = store.project_write(None, |tx| {
+                if actor.ticket.is_some() {
+                    let goal = crate::store::read_one(tx, self.target(None)?)?;
+                    actor.authorize(&goal.owner, Some(&goal))?;
+                    goal.ensure_running()?;
+                }
+                crate::store::once(tx, actor, args.operation_id.as_deref(), &request, || {
+                    if let Some((target, _)) = &selection {
+                        let goal = crate::store::read_one(tx, *target)?;
+                        actor.authorize(&goal.owner, Some(&goal))?;
+                        goal.ensure_running()?;
+                        ensure!(
+                            goal.session.is_some() && goal.request().is_none(),
+                            "仅进行中的 Owner 可选用方法"
+                        );
+                    }
+                    let mut output =
+                        crate::pack::write_playbook(tx, &mut changes, &args.id, &args.content)?;
+                    if let Some((target, reason)) = selection {
+                        let resource =
+                            CatalogReader::new(tx).resolve(Kind::Playbook.reference(&args.id))?;
+                        ensure!(
+                            resource.source.as_deref() == Some("project")
+                                && resource.content == args.content,
+                            "项目方法已变化，请重新核对"
+                        );
+                        let receipt = workflow::apply_selection(
+                            tx,
+                            actor,
+                            target,
+                            Kind::Playbook,
+                            resource,
+                            &reason,
+                        )?;
+                        output["selection"] = receipt_value(receipt);
+                        output["status"] = json!("success");
+                    }
+                    Ok(output)
+                })
+            })?;
+            changes.commit();
+            Ok(result)
+        })
+    }
+
     #[tool(
         description = "选择角色、方法、策略或查找行为规则时，按类型列出已启用的候选 ID、来源、版本和摘要。多项相近时可用 inspect_resources 比较。",
         annotations(read_only_hint = true, open_world_hint = false)
@@ -155,10 +256,6 @@ impl Server {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_context(&self) -> CallToolResult {
-        self.with_store(|store| {
-            let mut context = serde_json::to_value(store.context()?)?;
-            context["strategy"] = json!(store.catalog().default_strategy()?);
-            Ok(context)
-        })
+        self.with_store(|store| Self::current_context(store))
     }
 }

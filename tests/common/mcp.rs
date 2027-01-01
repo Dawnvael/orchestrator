@@ -18,6 +18,9 @@ impl Client {
     }
 
     pub(super) fn start(mut command: std::process::Command) -> Self {
+        let managed = command
+            .get_envs()
+            .any(|(key, value)| key == "ORCH_TICKET" && value.is_some());
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -33,7 +36,7 @@ impl Client {
             "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"orch-test","version":"1"}
         }));
         assert!(init["capabilities"]["tools"].is_object());
-        assert_dispatch_instructions(&init);
+        assert_dispatch_instructions(&init, managed);
         client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         client
     }
@@ -60,8 +63,13 @@ impl Client {
     }
 }
 
-pub(super) fn assert_dispatch_instructions(init: &Value) {
+pub(super) fn assert_dispatch_instructions(init: &Value, managed: bool) {
     let instructions = init["instructions"].as_str().unwrap();
+    let principles = include_str!("../../core/principles.md").trim();
+    assert_eq!(
+        instructions.matches(principles).count(),
+        usize::from(!managed)
+    );
     for term in [
         "herdr-core",
         "delegate",
@@ -94,6 +102,168 @@ impl Client {
 }
 
 #[test]
+fn combined_goal_operations_restore_only_active_manual_work() {
+    let p = Project::new();
+    let interactive = || Client::start(p.orch(&["mcp", "--interactive"]));
+    let mut owner = interactive();
+    let start = json!({"owner":"A","title":"root","check":"sample","claim":{"session":"main"},"operation_id":"new"});
+    let created = owner.call("create_goal", start.clone());
+    assert_eq!(created["claimed"], true);
+    assert_eq!(created["goal"]["phase"], "active");
+    assert_eq!(
+        created["participation"]["participation_id"],
+        created["claim_event"]
+    );
+    assert_eq!(owner.call("create_goal", start), created);
+    let context = owner.call("get_session", json!({"include":["context","hosts"]}));
+    assert_eq!(context["context"].get("strategy"), Some(&Value::Null));
+    assert!(context["hosts"].is_array());
+    owner.call("update_plan", json!({"text":"verify samples"}));
+    let mut resumed = interactive();
+    resumed.denied("open_goal", json!({"target":1,"participation_id":999}));
+    let original = resumed.call("get_goal", json!({"target":1}));
+    assert_eq!(
+        original["next_actions"][0]["arguments"]["participation_id"],
+        created["claim_event"]
+    );
+    assert!(resumed.call("get_session", json!({}))["participant"].is_null());
+    let open = resumed.call("open_goal", json!({"target":1}));
+    assert_eq!(open["status"], "ready");
+    assert_eq!(open["restored"], true);
+    assert_eq!(open["plan"], "verify samples");
+    assert_eq!(open["participation_id"], created["claim_event"]);
+    assert_eq!(resumed.call("open_goal", json!({}))["restored"], false);
+    owner.call("pause_goal", json!({"target":1}));
+    let mut fresh = interactive();
+    let paused = fresh.call("open_goal", json!({"target":1}));
+    assert_eq!(paused["status"], "decision_required");
+    assert_eq!(paused["decision"]["type"], "continue");
+    assert_eq!(paused["next_actions"][0]["requires_authorization"], true);
+    assert!(fresh.call("get_session", json!({}))["participant"].is_null());
+    owner.call("continue_goal", json!({"target":1}));
+    let sent = resumed.call("submit", json!({"result":"ok","evidence":"test"}));
+    assert_eq!(sent["request"], sent["event"]);
+    assert_eq!(sent["reviewer"], "user");
+    let pending = fresh.call("open_goal", json!({"target":1}));
+    assert_eq!(pending["decision"]["request"], sent["request"]);
+    let reject = json!({"target":1,"request":sent["request"],"decision":"reject","reason":"missing evidence"});
+    fresh.call("review_goal", reject.clone());
+    let second = owner.call("submit", json!({"result":"ok","evidence":"complete"}));
+    fresh.denied("review_goal", reject);
+    fresh.call(
+        "review_goal",
+        json!({"target":1,"request":second["request"],"decision":"accept","reason":"checked"}),
+    );
+    assert_eq!(owner.call("open_goal", json!({}))["status"], "ended");
+}
+
+#[test]
+fn opening_a_ready_goal_updates_the_default_but_inspecting_one_does_not() {
+    let p = Project::new();
+    let mut client = Client::start(p.orch(&["mcp", "--interactive"]));
+    for title in ["first", "second"] {
+        client.call(
+            "create_goal",
+            json!({"owner":"A","title":title,"check":"proof","claim":{"session":"main"}}),
+        );
+    }
+    client.call("get_goal", json!({"target":1}));
+    assert_eq!(client.call("get_session", json!({}))["target"], 2);
+    assert_eq!(
+        client.call("open_goal", json!({"target":1}))["status"],
+        "ready"
+    );
+    assert_eq!(
+        client.call("update_plan", json!({"text":"next step"}))["target"],
+        1
+    );
+}
+
+#[test]
+fn write_and_use_only_commits_for_the_active_owner() {
+    let p = Project::new();
+    let mut owner = Client::start(p.orch(&["mcp", "--interactive"]));
+    owner.call(
+        "create_goal",
+        json!({"owner":"A","title":"fix","check":"done","claim":{"session":"main"}}),
+    );
+    let request = json!({"id":"local/check","content":"# Check\n## Step\noriginal","use":{"reason":"verify"},"operation_id":"write"});
+    let mut other = Client::connect(&p, "B");
+    other.denied(
+        "write_playbook",
+        json!({"id":"local/check","content":"wrong","use":{"target":1,"reason":"test"}}),
+    );
+    assert!(!p.path().join(".orchestrator/packs/local").exists());
+    let written = owner.call("write_playbook", request.clone());
+    assert_eq!(written["selection"]["target"], 1);
+    assert_eq!(written["sections"], json!(["Step"]));
+    owner.call(
+        "write_playbook",
+        json!({"id":"local/check","content":"# next"}),
+    );
+    assert_eq!(owner.call("write_playbook", request), written);
+    let goal = owner.call("open_goal", json!({}));
+    assert_eq!(
+        goal["resources"]["playbook"]["content"],
+        "# Check\n## Step\noriginal"
+    );
+    assert_eq!(
+        owner.text(
+            "read_resource",
+            json!({"kind":"playbook","id":"local/check"})
+        ),
+        "# next"
+    );
+}
+
+#[test]
+fn failed_combined_launch_keeps_exactly_one_child() {
+    let p = Project::new();
+    let mut owner = Client::start(p.orch(&["mcp", "--interactive"]));
+    owner.call(
+        "create_goal",
+        json!({"owner":"A","title":"fix","check":"done","claim":{"session":"main"}}),
+    );
+    let mut args = json!({"owner":"B","title":"review","check":"proof","why":"test","launch":{"host":"missing"},"operation_id":"child"});
+    let response = owner.call("delegate", args.clone());
+    assert_eq!(response["status"], "partial");
+    assert_eq!(response["target"], 2);
+    assert_eq!(response["result"]["launched"], false);
+    assert_eq!(response["blockers"][0]["code"], "HOST_UNAVAILABLE");
+    assert_eq!(
+        response["next_actions"][0]["arguments"]["include"],
+        json!(["hosts"])
+    );
+    assert_eq!(response["next_actions"][1]["arguments"]["target"], 2);
+    assert_eq!(response["next_actions"][1]["requires_authorization"], true);
+    assert_eq!(response, owner.call("delegate", args.clone()));
+    args["launch"]["host"] = json!("console");
+    owner.denied("delegate", args);
+    assert_eq!(
+        owner.call("get_tree", json!({}))["goals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let child = owner.call("open_goal", json!({"target":2}));
+    assert_eq!(child["status"], "action_required");
+    assert!(child["resources"].is_null());
+    assert_eq!(child["next_actions"][0]["tool"], "launch_agent");
+    let mut worker = Client::connect(&p, "B");
+    worker.call("claim_goal", json!({"target":2,"session":"worker"}));
+    let report = worker.call(
+        "submit",
+        json!({"target":2,"result":"checked","evidence":"test"}),
+    );
+    assert_eq!(report["reviewer"], "A");
+    owner.call(
+        "review_goal",
+        json!({"target":2,"request":report["request"],"decision":"accept","reason":"checked"}),
+    );
+}
+
+#[test]
 fn progressive_disclosure_and_live_updates() {
     let project = Project::new();
     let mut client = Client::connect(&project, "A");
@@ -107,8 +277,15 @@ fn progressive_disclosure_and_live_updates() {
     );
     let mut context = client.call("get_context", json!({}));
     let strategy = context.as_object_mut().unwrap().remove("strategy").unwrap();
-    assert_eq!(strategy["reference"], "basic/balanced");
-    assert_eq!(strategy["source"], "builtin");
+    assert!(strategy.is_null());
+    assert_eq!(
+        client.call("list_resources", json!({"kind":"strategy"}))["resources"],
+        json!([])
+    );
+    client.denied(
+        "read_resource",
+        json!({"kind":"strategy","id":"basic/balanced"}),
+    );
     assert_eq!(context, json!({"policies":[],"lints":[]}));
     project.run(&["--as", "user", "pack", "init", "demo"]);
     let pack = project.path().join("demo");
@@ -199,6 +376,13 @@ fn progressive_disclosure_and_live_updates() {
 #[test]
 fn optional_analysis_records_scope_and_replays_the_original_strategy() {
     let p = Project::new();
+    p.run(&["--as", "user", "pack", "init", "kit"]);
+    fs::write(
+        p.path().join("kit/strategies/review.md"),
+        "Review independently",
+    )
+    .unwrap();
+    p.run(&["pack", "add", "kit"]);
     let mut owner = Client::start(p.orch(&["mcp", "--interactive"]));
     let created = owner.call(
         "start_goal",
@@ -223,10 +407,11 @@ fn optional_analysis_records_scope_and_replays_the_original_strategy() {
 
     let receipt = owner.call("analyze_work", input.clone());
     assert_eq!(receipt["action"], "analysis");
-    assert_eq!(receipt["strategy"], created["strategy"]);
+    assert_eq!(created.get("strategy"), Some(&Value::Null));
+    assert_eq!(receipt.get("strategy"), created.get("strategy"));
     owner.call(
         "use_strategy",
-        json!({"id":"basic/balanced","reason":"reconsider"}),
+        json!({"id":"kit/review","reason":"reconsider"}),
     );
     assert_eq!(owner.call("analyze_work", input), receipt);
     let history = owner.call("get_history", json!({}));
@@ -475,7 +660,8 @@ fn multiple_methods_replay_and_visibility() {
     let mut context = a.call("get_context", json!({}));
     let default = context.as_object_mut().unwrap().remove("strategy").unwrap();
     assert_eq!(claim["context"], context);
-    assert_eq!(claim["strategy"]["version"], default["version"]);
+    assert!(default.is_null());
+    assert_eq!(claim.get("strategy"), Some(&default));
     assert!(
         a.text(
             "read_resource",

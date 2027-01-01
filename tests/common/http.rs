@@ -144,10 +144,22 @@ fn shared_http_isolates_projects_and_callers() {
     let init = service.rpc(&user, "initialize", json!({
         "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"orch-test","version":"1"}
     }), 200);
-    super::mcp::assert_dispatch_instructions(&init);
+    super::mcp::assert_dispatch_instructions(&init, false);
     let tools = service.rpc(&user, "tools/list", json!({}), 200);
     let routes = tools["tools"].as_array().unwrap();
-    assert_eq!(routes.len(), 50);
+    let visible = |name: &str| routes.iter().any(|tool| tool["name"] == name);
+    for name in [
+        "open_goal",
+        "review_goal",
+        "create_goal",
+        "delegate",
+        "write_playbook",
+    ] {
+        assert!(visible(name), "{name}");
+    }
+    for alias in ["start_goal", "accept", "reject"] {
+        assert!(!visible(alias), "{alias}");
+    }
     for tool in routes {
         assert!(
             tool["description"]
@@ -167,6 +179,27 @@ fn shared_http_isolates_projects_and_callers() {
         json!(["scope", "work_items"])
     );
     assert!(routes.iter().any(|tool| tool["name"] == "use_strategy"));
+    let launch = routes
+        .iter()
+        .find(|tool| tool["name"] == "launch_agent")
+        .unwrap();
+    let schema = &launch["inputSchema"];
+    assert_eq!(schema["required"], json!(["target"]));
+    for field in ["model", "reasoning_effort"] {
+        assert!(schema["properties"][field].is_object());
+    }
+    let write = routes
+        .iter()
+        .find(|tool| tool["name"] == "write_playbook")
+        .unwrap();
+    assert_eq!(write["annotations"]["readOnlyHint"], false);
+    assert_eq!(write["inputSchema"]["required"], json!(["id", "content"]));
+    assert!(
+        write["description"]
+            .as_str()
+            .unwrap()
+            .contains("use_playbook")
+    );
     for index in 1..=10 {
         service.start_goal(&format!("app{index}"));
     }
@@ -215,29 +248,40 @@ fn shared_http_managed_delivery() {
         r#"
 test -n "$ORCH_MCP_TOKEN" || exit 42
 test "$ORCH_MCP_TOKEN" = "$ORCH_PROJECT_ID.$ORCH_TARGET.$ORCH_TICKET.$HC_TERMINAL_ID" || exit 43
+printf '%s\n' "$@" > "$ORCH_PROJECT/args.txt"
 cp "$ORCH_RUN/.codex/config.toml" "$ORCH_PROJECT/client.toml"
 exec /bin/cat"#,
     );
     let service = Service::start(p);
     let owner = service.start_goal("app");
-    let delegation = service.call(
+    let pack = p.path().join("app/.orchestrator/packs/basic");
+    fs::create_dir_all(pack.join("roles")).unwrap();
+    fs::write(
+        pack.join("pack.toml"),
+        "[pack]\nname='basic'\nversion='1'\nschema=1",
+    )
+    .unwrap();
+    fs::write(pack.join("roles/engineer.md"), "Check historic data").unwrap();
+    fs::create_dir_all(pack.join("strategies")).unwrap();
+    let strategy = pack.join("strategies/review.md");
+    fs::write(&strategy, "Verify with independent samples").unwrap();
+    service.call(
         &owner,
-        "delegate",
-        json!({"owner":"B","title":"check","check":"proof","why":"independent"}),
+        "use_strategy",
+        json!({"id":"basic/review","reason":"coverage"}),
     );
-    let next = &delegation["next_action"];
-    let detail = service.call(
-        &owner,
-        next["tool"].as_str().unwrap(),
-        next["arguments"].clone(),
-    );
-    let continuation = &detail["continuation"];
-    assert_eq!(continuation["action"], "launch_agent");
-    let launch = service.call(
-        &owner,
-        "launch_agent",
-        json!({"target":continuation["target"],"host":"codex"}),
-    );
+    fs::write(&strategy, "Changed after selection").unwrap();
+    let delegation = json!({
+        "owner":"B","title":"check","check":"proof","why":"independent",
+        "launch":{"host":"codex","model":"vendor/test-model","reasoning_effort":"high","role":"basic/engineer"},
+        "operation_id":"delegate-and-launch"
+    });
+    let launch = service.call(&owner, "delegate", delegation.clone());
+    assert_eq!(launch["status"], "success", "{launch}");
+    assert_eq!(launch["target"], 2);
+    assert_eq!(launch["launch"]["host"], "codex");
+    assert_eq!(launch["result"]["launched"], true);
+    assert_eq!(service.call(&owner, "delegate", delegation), launch);
     let next = &launch["next_action"];
     let runtime = service.call(
         &owner,
@@ -260,6 +304,10 @@ exec /bin/cat"#,
     let terminal = launch["terminal"].as_str().unwrap();
     let worker = format!("Bearer 1.2.{ticket}.{terminal}");
     service.rpc(&format!("{worker}x"), "tools/list", json!({}), 401);
+    let init = service.rpc(&worker, "initialize", json!({
+        "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"orch-test","version":"1"}
+    }), 200);
+    super::mcp::assert_dispatch_instructions(&init, true);
     let tools = service.rpc(&worker, "tools/list", json!({}), 200);
     for tool in tools["tools"].as_array().unwrap() {
         assert!(!matches!(
@@ -269,6 +317,20 @@ exec /bin/cat"#,
     }
     let session = service.call(&worker, "get_session", json!({}));
     assert_eq!(session["actor"], "B");
+    assert_eq!(session["capabilities"]["write_playbook"], true);
+    service.call(
+        &worker,
+        "write_playbook",
+        json!({"id":"checks/review","content":"# Review"}),
+    );
+    assert_eq!(
+        service.call(
+            &owner,
+            "read_resource",
+            json!({"kind":"playbook","id":"checks/review"})
+        )["source"],
+        "project"
+    );
     assert_eq!(session["agent_orchestration"]["runtime"], "herdr-core");
     assert_eq!(
         session["agent_orchestration"]["native_subagents_allowed"],
@@ -284,6 +346,19 @@ exec /bin/cat"#,
     let text = fs::read_to_string(config).unwrap();
     assert!(!text.contains(&ticket));
     let doc = text.parse::<toml::Table>().unwrap();
+    assert_eq!(doc["model"].as_str(), Some("vendor/test-model"));
+    assert_eq!(doc["model_reasoning_effort"].as_str(), Some("high"));
+    let args = fs::read_to_string(p.path().join("app/args.txt")).unwrap();
+    assert!(args.contains("--model\nvendor/test-model\n"));
+    assert!(args.contains("-c\nmodel_reasoning_effort=\"high\"\n"));
+    assert!(args.contains("Check historic data"));
+    assert_eq!(
+        args.matches(include_str!("../../core/principles.md").trim())
+            .count(),
+        1
+    );
+    assert!(args.contains("Verify with independent samples"));
+    assert!(!args.contains("Changed after selection"));
     let entry = &doc["mcp_servers"]["orch"];
     assert_eq!(
         entry["bearer_token_env_var"].as_str(),

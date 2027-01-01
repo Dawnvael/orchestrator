@@ -15,6 +15,8 @@ pub struct Report {
     pub target: Id,
     pub status: String,
     pub successor: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strategy_warning: Option<String>,
     pub terminals: BTreeMap<Id, String>,
 }
 
@@ -51,6 +53,7 @@ pub fn apply(store: &mut Store, actor: &Actor, target: Id, action: Control) -> R
         target,
         status: goals[&target].status(),
         successor: plan.successor,
+        strategy_warning: plan.strategy_warning,
         terminals,
     })
 }

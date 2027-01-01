@@ -65,6 +65,9 @@ pub struct PreparedRun {
     pub layout: Layout,
     pub plan: crate::host::LaunchPlan,
     pub rules: crate::context::ProjectContext,
+    // Replay only explicit choices so changes to inherited settings are still detected.
+    #[serde(default)]
+    pub model_overrides: crate::host::ModelOverrides,
 }
 
 impl Manifest {

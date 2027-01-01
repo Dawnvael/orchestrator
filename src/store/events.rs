@@ -149,12 +149,15 @@ pub(super) fn append_to(
     id: Id,
     current: Goal,
     mut fact: Fact,
-) -> Result<(Id, String)> {
+) -> Result<(Id, String, Option<String>)> {
+    let mut strategy_warning = None;
     // Pin the decision in the creation event so replay never consults live Pack files.
     match &mut fact {
         Fact::New { strategy, .. } => {
-            *strategy = Some(Strategy {
-                resource: crate::pack::CatalogReader::new(db).default_strategy()?,
+            let default = crate::pack::CatalogReader::new(db).default_strategy()?;
+            strategy_warning = default.warning;
+            *strategy = default.resource.map(|resource| Strategy {
+                resource,
                 reason: "创建目标时的默认策略".into(),
             });
         }
@@ -162,8 +165,8 @@ pub(super) fn append_to(
             parent, strategy, ..
         } => {
             let owner = find(db, *parent)?.context("找不到父目标")?;
-            *strategy = Some(Strategy {
-                resource: owner.effective_strategy().resource,
+            *strategy = owner.strategy.map(|snapshot| Strategy {
+                resource: snapshot.resource,
                 reason: format!("继承 G{parent} 委托时的策略"),
             });
         }
@@ -180,7 +183,7 @@ pub(super) fn append_to(
     )?;
     let event = db.query_row("SELECT max(id) FROM events", [], |row| row.get(0))?;
     project(db, id, event, current, fact)?;
-    Ok((event, action))
+    Ok((event, action, strategy_warning))
 }
 
 pub(crate) fn append(db: &Connection, actor: &str, id: Id, fact: Fact) -> Result<Id> {
@@ -287,8 +290,21 @@ pub(crate) fn apply_change(
     } = change.decide(tx, actor)?;
     check_resources(tx, target, &fact)?;
     // Include the target's strategy in the original receipt, even on retry after a switch.
-    let strategy = matches!(fact, Fact::Analysis { .. }).then(|| current.effective_strategy());
-    let (event, action) = append_to(tx, &actor.name, target, current, fact)?;
+    let strategy = if matches!(fact, Fact::Analysis { .. }) {
+        current.strategy.clone()
+    } else {
+        None
+    };
+    let reviewer = if matches!(fact, Fact::Submit { .. }) {
+        Some(if current.parent == 0 {
+            "user".to_owned()
+        } else {
+            tx.read_goal(current.parent)?.owner
+        })
+    } else {
+        None
+    };
+    let (event, action, strategy_warning) = append_to(tx, &actor.name, target, current, fact)?;
     if let Some(dest) = recipient.filter(|id| *id != 0) {
         enqueue(tx, dest, None, Some(event))?;
     }
@@ -297,13 +313,34 @@ pub(crate) fn apply_change(
         event,
         action,
         recipient,
+        reviewer,
         strategy,
+        strategy_warning,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_strategies_replay_without_live_resources() -> Result<()> {
+        let mut store = Store::in_memory()?;
+        store.0.execute_batch(
+            r#"
+            INSERT INTO events(actor,action,target,body) VALUES
+            ('user','new',1,'{"owner":"A","title":"root","check":"proof"}'),
+            ('user','new',2,'{"owner":"B","title":"saved","check":"proof","strategy":{
+                "source":"builtin","reference":"basic/balanced","pack_version":"0.1",
+                "version":"old","content":"original guidance","reason":"original default"}}');
+            "#,
+        )?;
+        assert!(store.goal(1)?.strategy.is_none());
+        let saved = store.goal(2)?.strategy.unwrap();
+        assert_eq!(saved.resource.content, "original guidance");
+        assert_eq!(saved.resource.source.as_deref(), Some("builtin"));
+        Ok(())
+    }
 
     #[test]
     fn acceptance_closes_feedback_in_old_projections_and_replays() -> Result<()> {

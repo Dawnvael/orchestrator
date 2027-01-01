@@ -37,11 +37,19 @@ pub struct Profile {
     pub access: Option<String>,
 }
 
+/// Explicit launch arguments override only the corresponding profile fields.
+#[derive(Default, Deserialize, Serialize)]
+pub struct ModelOverrides {
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
 impl Profile {
     pub fn resolve(
         mut layers: crate::config::Layers,
         requested: Option<String>,
         name: Option<String>,
+        overrides: &ModelOverrides,
     ) -> Result<(String, Option<String>, Self)> {
         let defaults = layers.defaults();
         let name = name.or_else(|| {
@@ -65,7 +73,7 @@ impl Profile {
                 })
             })
         });
-        let profile = match name.as_ref() {
+        let mut profile = match name.as_ref() {
             None => Self::default(),
             Some(key) => layers
                 .project
@@ -74,10 +82,19 @@ impl Profile {
                 .or_else(|| layers.user.profiles.remove(key))
                 .with_context(|| format!("未知运行配置 {key}"))?,
         };
+        if let Some(model) = &overrides.model {
+            profile.model = Some(model.clone());
+        }
+        if let Some(effort) = &overrides.reasoning_effort {
+            profile.reasoning_effort = Some(effort.clone());
+        }
         let host = requested
             .or_else(|| profile.host.clone())
             .or(defaults.host)
-            .context("请指定宿主或 defaults.host")?;
+            .context(crate::fault::Fault::new(
+                "HOST_REQUIRED",
+                "请指定宿主或 defaults.host",
+            ))?;
         let adapter = adapter(&host)?;
         ensure!(
             profile.host.as_deref().is_none_or(|h| h == adapter.id()),
@@ -242,7 +259,12 @@ pub fn adapter(id: &str) -> Result<&'static dyn HostAdapter> {
         .iter()
         .copied()
         .find(|a| a.id() == id)
-        .with_context(|| format!("未知宿主 {id}，请查看 orch host list"))
+        .with_context(|| {
+            crate::fault::Fault::new(
+                "HOST_UNAVAILABLE",
+                format!("未知宿主 {id}，请核对已安装的宿主"),
+            )
+        })
 }
 
 pub fn delivery(id: &str) -> &'static dyn DeliveryPolicy {

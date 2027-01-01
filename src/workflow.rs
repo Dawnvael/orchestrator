@@ -155,30 +155,41 @@ pub fn select_resource(
             &(action, target, reference.id, reason),
             || {
                 let resource = pack::CatalogReader::new(tx).resolve(reference)?;
-                let fact = if reference.kind == pack::Kind::Strategy {
-                    Fact::Strategy(Strategy {
-                        resource,
-                        reason: reason.to_owned(),
-                    })
-                } else {
-                    Fact::Select(Method::selected(resource, reason.to_owned()))
-                };
-                let mut receipt = store::apply_change(
-                    tx,
-                    actor,
-                    Change {
-                        target,
-                        fact,
-                        notify: false,
-                    },
-                )?;
-                if reference.kind == pack::Kind::Playbook {
-                    receipt.action = "use".into();
-                }
-                Ok(receipt)
+                apply_selection(tx, actor, target, reference.kind, resource, reason)
             },
         )
     })
+}
+
+pub fn apply_selection(
+    tx: &rusqlite::Transaction<'_>,
+    actor: &Actor,
+    target: Id,
+    kind: pack::Kind,
+    resource: pack::Resource,
+    reason: &str,
+) -> Result<Receipt> {
+    let fact = if kind == pack::Kind::Strategy {
+        Fact::Strategy(Strategy {
+            resource,
+            reason: reason.to_owned(),
+        })
+    } else {
+        Fact::Select(Method::selected(resource, reason.to_owned()))
+    };
+    let mut receipt = store::apply_change(
+        tx,
+        actor,
+        Change {
+            target,
+            fact,
+            notify: false,
+        },
+    )?;
+    if kind == pack::Kind::Playbook {
+        receipt.action = "use".into();
+    }
+    Ok(receipt)
 }
 
 /// Only called after the runtime verified the live terminal and its pending launch.

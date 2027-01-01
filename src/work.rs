@@ -20,7 +20,11 @@ pub struct Receipt {
     pub action: String,
     pub recipient: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strategy: Option<Strategy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_warning: Option<String>,
 }
 
 pub(crate) use crate::pack::Resource;
@@ -155,14 +159,6 @@ pub fn goal(goals: &Goals, id: Id) -> Result<&Goal> {
 }
 
 impl Goal {
-    // Goals created before strategy snapshots use the built-in guidance.
-    pub fn effective_strategy(&self) -> Strategy {
-        self.strategy.clone().unwrap_or_else(|| Strategy {
-            resource: Resource::balanced(),
-            reason: "旧目标沿用内置策略".into(),
-        })
-    }
-
     pub fn summary(g: &Self) -> Self {
         Self {
             title: g.title.clone(),
@@ -349,6 +345,7 @@ impl Goal {
                 }
             }
             Fact::Strategy(strategy) => self.strategy = Some(strategy),
+            Fact::ClearStrategy { .. } => self.strategy = None,
             // Analysis is historical context. Only an explicit plan changes the current plan.
             Fact::Analysis { .. } => {}
             Fact::Plan { text } => self.plan = text,

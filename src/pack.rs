@@ -14,6 +14,7 @@ mod service;
 pub(crate) use cli::{
     Action, Browse, PlaybookBrowse, browse, cli_method, cli_method_id, manage, playbook,
 };
+pub(crate) use edit::write_playbook;
 pub(crate) use hosts::{init as init_hosts, sync as sync_hosts};
 pub(crate) use maintenance::{Maintenance, Operation};
 pub(crate) use protocol::{
@@ -96,6 +97,10 @@ fn manifest(path: &Path) -> Result<Metadata> {
         "需要 schema = 1 和有效版本"
     );
     Ok(meta)
+}
+
+fn initial_manifest(name: &str) -> String {
+    format!("[pack]\nname = \"{name}\"\nversion = \"0.1.0\"\nschema = 1\n")
 }
 
 fn load(path: &Path) -> Result<Catalog> {

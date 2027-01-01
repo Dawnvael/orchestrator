@@ -58,6 +58,10 @@ pub enum Fact {
     Use(Method),
     Select(Method),
     Strategy(Strategy),
+    #[serde(rename = "clear_strategy")]
+    ClearStrategy {
+        reason: String,
+    },
     Stop {
         path: String,
         reason: String,
@@ -145,7 +149,9 @@ impl Fact {
                 required(&[text])
             }
             Self::Submit { result, evidence } => required(&[result, evidence]),
-            Self::Accept { reason, .. } | Self::Reject { reason, .. } => required(&[reason]),
+            Self::Accept { reason, .. }
+            | Self::Reject { reason, .. }
+            | Self::ClearStrategy { reason } => required(&[reason]),
             Self::Strategy(s) => required(&[&s.resource.content, &s.reason]),
             Self::Stop { path, reason } => required(&[path, reason]),
             Self::Select(m) | Self::Use(m) => {

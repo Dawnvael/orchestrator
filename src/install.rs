@@ -48,6 +48,7 @@ const SKILLS: &[(&str, &str)] = bundle!(
     "skills",
     "orchestrator/SKILL.md",
     "orchestrator/references/commands.md",
+    "orchestrator/references/exceptions.md",
     "orchestrator-pack/SKILL.md",
     "orchestrator-pack/references/resources.md",
 );

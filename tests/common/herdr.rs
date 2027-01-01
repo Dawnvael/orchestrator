@@ -3,7 +3,7 @@ use nix::{
     poll::{PollFd, PollFlags, poll},
     pty::{Winsize, openpty},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     env,
     fs::{self, File},
@@ -234,6 +234,17 @@ fn pack_role_recovery() {
     p.run(&["--as", "user", "pack", "init", "personal"]);
     let role = p.path().join("personal/roles/check.md");
     fs::write(&role, "original-instructions").unwrap();
+    fs::write(
+        p.path().join("personal/strategies/review.md"),
+        "Independent checks",
+    )
+    .unwrap();
+    fs::create_dir_all(p.path().join(".orchestrator")).unwrap();
+    fs::write(
+        p.path().join(".orchestrator/project.toml"),
+        "[strategy]\ndefault='personal/review'",
+    )
+    .unwrap();
     p.run(&["--as", "user", "pack", "add", "personal"]);
     p.run(&["--as", "user", "new", "A", "review", "evidence"]);
     p.run(&[
@@ -246,7 +257,7 @@ fn pack_role_recovery() {
         "personal/check",
     ]);
     p.until(&["read", "1"], "original-instructions");
-    p.until(&["read", "1"], "basic/balanced");
+    p.until(&["read", "1"], "personal/review");
     fs::write(&role, "updated-instructions").unwrap();
     p.run(&["--as", "user", "pack", "refresh", "personal"]);
     p.run(&["--as", "user", "pack", "remove", "personal"]);
@@ -254,7 +265,7 @@ fn pack_role_recovery() {
     p.until(&["live"], "已退出");
     p.run(&["--as", "user", "launch", "1", "console"]);
     p.until(&["read", "1"], "original-instructions");
-    p.until(&["read", "1"], "basic/balanced");
+    p.until(&["read", "1"], "personal/review");
     assert!(!p.run(&["show", "1"]).contains("updated-instructions"));
 }
 
@@ -293,10 +304,7 @@ fn interrupted_session() {
     p.worker_address("1");
 }
 
-#[test]
-#[ignore = "requires hc"]
-fn lost_launch_response() {
-    let Core(ref p) = Core(Project::new());
+fn launch_with_lost_response(p: &Project) {
     p.run(&["--as", "user", "new", "A", "启动恢复", "只产生一个终端"]);
     p.hc(&["server", "start"]);
     let proxy = p.path().join("drop.sock");
@@ -328,6 +336,27 @@ fn lost_launch_response() {
         "recover",
     );
     relay.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires hc"]
+fn mcp_launch_reconciles_pending_work_instead_of_spawning_again() {
+    let Core(ref p) = Core(Project::new());
+    launch_with_lost_response(p);
+    let mut user = super::mcp::Client::start(p.orch(&["--as", "user", "mcp"]));
+    let reply = user.call("launch_agent", json!({"target":1,"host":"console"}));
+    assert_eq!(reply["launch"]["status"], "recovered");
+    assert_eq!(reply["terminal"], p.worker_address("1"));
+    p.until(&["read", "1"], "G1 >");
+    let view = user.call("get_workspace", json!({"target":1}));
+    assert_eq!(view["workspaces"][0]["runs"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "requires hc"]
+fn lost_launch_response() {
+    let Core(ref p) = Core(Project::new());
+    launch_with_lost_response(p);
     p.run(&["--as", "user", "recover", "1"]);
     p.until(&["read", "1"], "G1 >");
     p.worker_address("1");

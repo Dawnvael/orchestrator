@@ -45,8 +45,17 @@ struct GoalQuery {
     include: Vec<Include>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OpenGoal {
+    /// 要接续的目标。省略时沿用当前参与或匹配唯一可接续目标。
+    target: Option<Id>,
+    /// 已知原参与编号时传入，过期则拒绝接续。
+    participation_id: Option<Id>,
+}
+
 fn resources(goal: &crate::work::Goal) -> Value {
-    json!({"strategy":goal.effective_strategy(),"role":goal.role_snapshot,"playbook":goal.method,"playbooks":goal.methods().collect::<Vec<_>>()})
+    json!({"strategy":goal.strategy,"role":goal.role_snapshot,"playbook":goal.method,"playbooks":goal.methods().collect::<Vec<_>>()})
 }
 
 #[tool_router(router = query_tools, vis="pub(super)")]
@@ -85,61 +94,213 @@ impl Server {
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_goal(&self, Parameters(args): Parameters<GoalQuery>) -> CallToolResult {
-        self.query(|store| {
-            let reader = self.reader(args.as_user)?;
-            let id = match args.target.or(self.default_target()) {
-                Some(id) => id,
-                None => View::load(store, reader)?.candidate(self.terminal.as_deref())?,
+        self.query_at(args.target, |store| self.goal_detail(store, &args, false))
+    }
+
+    #[tool(
+        description = "继续已有工作，返回目标、计划、反馈、子目标、所选资源和现场。可信交互会话会尝试重连同一手动参与。ready 可推进，其他状态先核对 blockers、decision 和 next_actions。只查进展用 get_goal。暂停、启动及验收仍按授权单独办理。",
+        annotations(read_only_hint = false, open_world_hint = false)
+    )]
+    fn open_goal(&self, Parameters(args): Parameters<OpenGoal>) -> CallToolResult {
+        self.query_at(args.target, |store| {
+            let mut query = GoalQuery {
+                target: args.target,
+                as_user: false,
+                include: vec![Include::Runtime],
             };
-            let view = View::for_target(store, reader, id, true)?;
-            let goal = view.get(id)?;
-            let mut detail = view.detail(id)?;
-            if self.interactive
-                && view.full(id)
-                && let Some(link) = crate::service::goal_url(&store.scope()?, id)
+            let mut goal = self.goal_detail(store, &query, true)?;
+            let id = goal["id"].as_i64().context("目标编号缺失")?;
+            let participation = goal["participation_id"].as_i64();
+            if let Some(expected) = args.participation_id {
+                ensure!(
+                    participation == Some(expected),
+                    Fault::new(
+                        "PARTICIPATION_STALE",
+                        "原参与记录已变化，先核对目标和当前负责人"
+                    )
+                );
+            }
+            let mut restored = false;
+            if goal["continuation"]["action"] == "restore_participation" {
+                self.restore(store, id, participation.context("原参与记录缺失")?)?;
+                query.target = Some(id);
+                goal = self.goal_detail(store, &query, true)?;
+                restored = true;
+            }
+            let hint = &goal["continuation"];
+            let mut decision = Value::Null;
+            let status = if goal["closed"] == true || goal["phase"] == "done" {
+                "ended"
+            } else if goal["paused_by"]
+                .as_array()
+                .is_some_and(|sources| !sources.is_empty())
             {
-                detail["tracking_url"] = json!(link);
-            }
-            if view.full(id) {
-                detail["messages"] = json!(store.messages(id)?);
-                detail["participation_id"] = json!(store.participation_id(id)?);
+                decision = json!({"type":"continue","target":id,"sources":goal["paused_by"]});
+                "decision_required"
+            } else if !goal["request"].is_null() {
+                if goal["parent"] == 0 {
+                    decision = json!({"type":"review","target":id,"request":goal["request"]});
+                    "decision_required"
+                } else {
+                    "in_review"
+                }
+            } else if hint["ready"] == true {
+                "ready"
+            } else if !hint["action"].is_null() {
+                "action_required"
             } else {
-                detail["messages"] = json!([]);
-                detail["participation_id"] = Value::Null;
+                "blocked"
+            };
+            if status == "ready" && self.interactive {
+                self.active.store(id, Ordering::Relaxed);
             }
-            if args.include.iter().any(|item| *item != Include::Runtime) {
-                view.private(id)?;
+            let mut output = json!({"status":status,"target":id,"restored":restored,
+                "participation_id":participation,"reason":hint["reason"]});
+            if !decision.is_null() {
+                output["decision"] = decision;
             }
-            let runtime = args
-                .include
-                .contains(&Include::Runtime)
-                .then(|| view.runtime(id))
-                .transpose()?;
-            detail["continuation"] = view.continuation(
-                id,
-                crate::query::Participation {
-                    actor: reader,
-                    interactive: self.interactive,
-                    enrolled: self.participant.get().is_some(),
-                    terminal: self.terminal.as_deref(),
-                },
-                store.pending_launch(id)?.is_some(),
-                runtime.as_ref().map(|rows| &rows[0].telemetry),
-            )?;
-            if let Some(entries) = runtime {
-                detail["runtime"] = json!({"target":id,"goals":entries});
+            if status == "blocked" || status == "decision_required" {
+                output["blockers"] = json!([{"message":hint["reason"]}]);
             }
-            if args.include.contains(&Include::Resources) {
-                detail["resources"] = resources(goal);
+            let fields = goal.as_object_mut().context("缺少目标详情")?;
+            for key in [
+                "plan",
+                "feedback",
+                "children",
+                "runtime",
+                "resources",
+                "next_actions",
+                "continuation",
+            ] {
+                if let Some(value) = fields.remove(key) {
+                    output[key] = value;
+                }
             }
-            if args.include.contains(&Include::Workspace) {
-                detail["workspace"] = crate::workspace::details(store, id)?;
-            }
-            if args.include.contains(&Include::History) {
-                detail["history"] = store.recent_history(id)?;
-            }
-            Ok(detail)
+            output["goal"] = goal;
+            Ok(output)
         })
+    }
+
+    fn goal_detail(&self, store: &mut Store, args: &GoalQuery, opening: bool) -> Result<Value> {
+        let reader = self.reader(args.as_user)?;
+        let id = match args.target.or(self.default_target()) {
+            Some(id) => id,
+            None => View::load(store, reader)?.candidate(self.terminal.as_deref())?,
+        };
+        let view = View::for_target(store, reader, id, true)?;
+        let goal = view.get(id)?;
+        let mut detail = view.detail(id)?;
+        if self.interactive
+            && view.full(id)
+            && let Some(link) = crate::service::goal_url(&store.scope()?, id)
+        {
+            detail["tracking_url"] = json!(link);
+        }
+        if view.full(id) {
+            detail["messages"] = json!(store.messages(id)?);
+            detail["participation_id"] = json!(store.participation_id(id)?);
+        } else {
+            detail["messages"] = json!([]);
+            detail["participation_id"] = Value::Null;
+        }
+        if args.include.iter().any(|item| *item != Include::Runtime) {
+            view.private(id)?;
+        }
+        let runtime = args
+            .include
+            .contains(&Include::Runtime)
+            .then(|| view.runtime(id))
+            .transpose()?;
+        detail["continuation"] = view.continuation(
+            id,
+            crate::query::Participation {
+                actor: reader,
+                interactive: self.interactive,
+                enrolled: self.participant.get().is_some(),
+                terminal: self.terminal.as_deref(),
+            },
+            store.pending_launch(id)?.is_some(),
+            runtime.as_ref().map(|rows| &rows[0].telemetry),
+        )?;
+        if let Some(entries) = runtime {
+            detail["runtime"] = json!({"target":id,"goals":entries});
+        }
+        if args.include.contains(&Include::Resources) || (opening && view.full(id)) {
+            detail["resources"] = resources(goal);
+        }
+        if args.include.contains(&Include::Workspace) {
+            detail["workspace"] = crate::workspace::details(store, id)?;
+        }
+        if args.include.contains(&Include::History) {
+            detail["history"] = store.recent_history(id)?;
+        }
+
+        let participation_id = detail["participation_id"].clone();
+        let hint = &mut detail["continuation"];
+        let mut actions = Vec::new();
+        if let Some(tool) = hint["action"].as_str().map(str::to_owned) {
+            let mut arguments = json!({"target":id});
+            if hint["restart"] == true {
+                arguments["restart"] = json!(true);
+            }
+            if tool == "restore_participation" {
+                arguments["participation_id"] = participation_id;
+            }
+            if args.as_user
+                && matches!(
+                    tool.as_str(),
+                    "launch_agent" | "notify_agent" | "recover_launch" | "get_runtime"
+                )
+            {
+                arguments["as_user"] = json!(true);
+            }
+            let auth = matches!(
+                tool.as_str(),
+                "launch_agent" | "continue_goal" | "bind_terminal"
+            );
+            hint["arguments"] = arguments.clone();
+            hint["requires_authorization"] = json!(auth);
+            let mut next = next_action(
+                &tool,
+                arguments,
+                hint["reason"].as_str().unwrap_or_default(),
+                auth,
+            );
+            match tool.as_str() {
+                "claim_goal" | "resume" => next["required"] = json!(["session"]),
+                "bind_terminal" => next["required"] = json!(["address"]),
+                _ => {}
+            }
+            actions.push(next);
+        } else if !goal.paused()
+            && let Some(request) = goal.request()
+        {
+            let root = goal.parent == 0;
+            let can_review = if root {
+                self.user().is_ok()
+            } else {
+                self.owner().is_ok_and(|actor| {
+                    view.get(goal.parent)
+                        .is_ok_and(|parent| actor.authorize(&parent.owner, Some(parent)).is_ok())
+                })
+            };
+            if can_review {
+                let mut review = next_action(
+                    "review_goal",
+                    json!({"target":id,"request":request}),
+                    if root {
+                        "根据用户对当前送审请求的明确决定验收或退回。"
+                    } else {
+                        "独立复查本次送审的成果和证据。"
+                    },
+                    root,
+                );
+                review["required"] = json!(["decision", "reason"]);
+                actions.push(review);
+            }
+        }
+        detail["next_actions"] = json!(actions);
+        Ok(detail)
     }
 
     #[tool(
